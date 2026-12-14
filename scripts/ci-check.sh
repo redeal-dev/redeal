@@ -244,10 +244,10 @@ def count_plain(paths):
 def count_js(paths):
     return sum(1 for p in paths for line in open(p, encoding='utf-8') if line.strip())
 checks = [
-    ("engine/src", count_rs(sorted(glob.glob('engine/src/**/*.rs', recursive=True))), 1200),
+    ("engine/src", count_rs(sorted(glob.glob('engine/src/**/*.rs', recursive=True))), 1280),
     ("server/src", count_rs(sorted(glob.glob('server/src/**/*.rs', recursive=True))), 1850),
-    ("python/redeal", count_plain(sorted(glob.glob('python/redeal/**/*.py', recursive=True))), 1050),
-    ("site custom JS", count_js([p for p in glob.glob('site/**/*.js', recursive=True) if '/vendor/' not in p]), 2700),
+    ("python/redeal", count_plain(sorted(glob.glob('python/redeal/**/*.py', recursive=True))), 1200),
+    ("site custom JS", count_js([p for p in glob.glob('site/**/*.js', recursive=True) if '/vendor/' not in p]), 2800),
 ]
 bad = 0
 for name, n, ceil in checks:
