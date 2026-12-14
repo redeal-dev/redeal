@@ -307,3 +307,257 @@ def test_cli_replay_null_params_conflict_and_basic_commands(tmp_path):
 
     assert main(["seal", DEAL, "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", str(tmp_path)], client_factory=factory_for(VoidSeal(), [])) == 2
     assert main(["wait", DEAL, "--token", IT, "--until", "REVEALING"], client_factory=factory_for(VoidSeal(), [])) == 2
+
+
+def test_redeal_token_env_var_across_commands(tmp_path, monkeypatch):
+    tokens = []
+
+    class TokenStub(StubClient):
+        def get_deal(self, deal_id, token):
+            tokens.append(("get_deal", token))
+            return super().get_deal(deal_id, token)
+
+        def cancel_deal(self, deal_id, creator_token):
+            tokens.append(("cancel_deal", creator_token))
+            return super().cancel_deal(deal_id, creator_token)
+
+        def prepare_seal(self, deal_id, invite_token, input, *, expect, salt=None):
+            tokens.append(("prepare_seal", invite_token))
+            return super().prepare_seal(deal_id, invite_token, input, expect=expect, salt=salt)
+
+        def wait_certificate(self, deal_id, token, *, receipt=None, auto_reveal=True, timeout_s=None):
+            tokens.append(("wait_certificate", token))
+            return super().wait_certificate(deal_id, token, receipt=receipt, auto_reveal=auto_reveal, timeout_s=timeout_s)
+
+        def reveal(self, deal_id, invite_token, input, salt):
+            tokens.append(("reveal", invite_token))
+            return super().reveal(deal_id, invite_token, input, salt)
+
+    stub = TokenStub()
+    factory = factory_for(stub)
+    state = str(tmp_path / "state")
+    monkeypatch.setenv("REDEAL_TOKEN", f"  {IT}\n")
+
+    assert main(["inspect", DEAL], client_factory=factory) == 0
+    assert main(["seal", DEAL, "--input", '{"bid":10}', "--no-expect", "--state-dir", state], client_factory=factory) == 0
+    assert main(["reveal", DEAL, "--state-dir", state], client_factory=factory) == 0
+    assert main(["wait", DEAL, "--state-dir", state], client_factory=factory) == 0
+
+    class CertReadyStub(TokenStub):
+        def get_deal(self, deal_id, token):
+            tokens.append(("cert_get_deal", token))
+            return {"deal_id": deal_id, "state": "CERTIFIED", "cert_id": "c_" + "12" * 32}
+
+    assert main(["cert", DEAL], client_factory=factory_for(CertReadyStub())) == 0
+
+    monkeypatch.setenv("REDEAL_TOKEN", CT)
+    assert main(["cancel", DEAL], client_factory=factory) == 0
+
+    assert tokens == [
+        ("get_deal", IT),
+        ("prepare_seal", IT),
+        ("reveal", IT),
+        ("wait_certificate", IT),
+        ("cert_get_deal", IT),
+        ("cancel_deal", CT),
+    ]
+
+
+def test_token_file_and_salt_file_and_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("REDEAL_TOKEN", raising=False)
+    monkeypatch.delenv("REDEAL_SALT", raising=False)
+    stub = StubClient()
+    factory = factory_for(stub)
+    state = str(tmp_path / "state")
+
+    tok_file = tmp_path / "token.txt"
+    tok_file.write_text(f"{IT}\n")
+    assert main(["inspect", DEAL, "--token-file", str(tok_file)], client_factory=factory) == 0
+    assert main(["seal", DEAL, "--token-file", str(tok_file), "--input", '{"bid":11}', "--no-expect", "--state-dir", state], client_factory=factory) == 0
+    assert stub.commit_calls[-1].invite_token == IT
+
+    salt_file = tmp_path / "salt.txt"
+    salt_file.write_text("bb" * 32 + "\n")
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":11}'))
+    assert main(["reveal", DEAL, "--token-file", str(tok_file), "--input-stdin", "--salt-file", str(salt_file)], client_factory=factory) == 0
+    assert stub.reveal_calls[-1] == (DEAL, {"bid": 11}, "bb" * 32)
+
+    monkeypatch.setenv("REDEAL_SALT", "cc" * 32 + "\n")
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":12}'))
+    assert main(["reveal", DEAL, "--token-file", str(tok_file), "--input-stdin"], client_factory=factory) == 0
+    assert stub.reveal_calls[-1] == (DEAL, {"bid": 12}, "cc" * 32)
+
+
+def test_secret_file_symlink_and_conflict_and_missing_errors(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("REDEAL_TOKEN", raising=False)
+    monkeypatch.delenv("REDEAL_SALT", raising=False)
+    stub = StubClient()
+    factory = factory_for(stub)
+
+    real_tok = tmp_path / "real_tok.txt"
+    real_tok.write_text(IT)
+    sym_tok = tmp_path / "sym_tok.txt"
+    sym_tok.symlink_to(real_tok)
+    assert main(["inspect", DEAL, "--token-file", str(sym_tok)], client_factory=factory) == 1
+    assert "symlink" in capsys.readouterr().err
+
+    real_salt = tmp_path / "real_salt.txt"
+    real_salt.write_text("aa" * 32)
+    sym_salt = tmp_path / "sym_salt.txt"
+    sym_salt.symlink_to(real_salt)
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
+    assert main(["reveal", DEAL, "--token", IT, "--input-stdin", "--salt-file", str(sym_salt)], client_factory=factory) == 1
+    assert "symlink" in capsys.readouterr().err
+
+    assert main(["inspect", DEAL, "--token", IT, "--token-file", str(real_tok)], client_factory=factory) == 1
+    assert "conflicting" in capsys.readouterr().err
+    assert main(["cert", "c_" + "12" * 32, "--token", IT, "--token-file", str(real_tok)], client_factory=factory) == 1
+    assert "conflicting" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
+    assert main(["reveal", DEAL, "--token", IT, "--input-stdin", "--salt", "aa" * 32, "--salt-file", str(real_salt)], client_factory=factory) == 1
+    assert "conflicting" in capsys.readouterr().err
+
+    assert main(["inspect", DEAL], client_factory=factory) == 1
+    err = capsys.readouterr().err
+    assert "REDEAL_TOKEN" in err and "--token-file" in err
+
+    assert main(["cert", DEAL], client_factory=factory) == 1
+    err = capsys.readouterr().err
+    assert "REDEAL_TOKEN" in err and "--token-file" in err
+
+    bad_file = tmp_path / "bad.txt"
+    bad_file.write_text("   \n")
+    assert main(["inspect", DEAL, "--token-file", str(bad_file)], client_factory=factory) == 1
+    bad_file.write_text("it_abc it_def\n")
+    assert main(["inspect", DEAL, "--token-file", str(bad_file)], client_factory=factory) == 1
+    assert main(["inspect", DEAL, "--token-file", ""], client_factory=factory) == 1
+
+
+def test_secret_validation_and_env_edge_cases(tmp_path, monkeypatch, capsys):
+    stub = StubClient()
+    factory = factory_for(stub)
+    monkeypatch.delenv("REDEAL_TOKEN", raising=False)
+    monkeypatch.delenv("REDEAL_SALT", raising=False)
+
+    for bad_tok in ("", "   ", "a b"):
+        assert main(["inspect", DEAL, "--token", bad_tok], client_factory=factory) == 1
+        assert "invalid token" in capsys.readouterr().err
+
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
+    assert main(["reveal", DEAL, "--token", IT, "--input-stdin", "--salt", ""], client_factory=factory) == 1
+    assert "invalid salt" in capsys.readouterr().err
+
+    tok_file = tmp_path / "tok.txt"
+    tok_file.write_text("it_\x00abc", encoding="utf-8")
+    assert main(["inspect", DEAL, "--token-file", str(tok_file)], client_factory=factory) == 1
+    assert "invalid token file" in capsys.readouterr().err
+
+    for bad_text in ("it_café", "it_\x07abc", "\ufeff" + IT):
+        tok_file.write_text(bad_text, encoding="utf-8")
+        assert main(["inspect", DEAL, "--token-file", str(tok_file)], client_factory=factory) == 1
+        assert "invalid token file" in capsys.readouterr().err
+        monkeypatch.setenv("REDEAL_TOKEN", bad_text)
+        assert main(["inspect", DEAL], client_factory=factory) == 1
+        assert "invalid REDEAL_TOKEN" in capsys.readouterr().err
+
+    for empty_env in ("", "   "):
+        monkeypatch.setenv("REDEAL_TOKEN", empty_env)
+        assert main(["inspect", DEAL], client_factory=factory) == 1
+        assert "token required" in capsys.readouterr().err
+        assert main(["cert", "c_" + "12" * 32], client_factory=factory) == 0
+
+    monkeypatch.setenv("REDEAL_TOKEN", "a b")
+    assert main(["inspect", DEAL], client_factory=factory) == 1
+    assert "invalid REDEAL_TOKEN" in capsys.readouterr().err
+    assert main(["cert", "c_" + "12" * 32], client_factory=factory) == 0
+
+
+def test_flag_overrides_env_precedence(tmp_path, monkeypatch):
+    seen_tokens = []
+
+    class TrackStub(StubClient):
+        def get_deal(self, deal_id, token):
+            seen_tokens.append(token)
+            return super().get_deal(deal_id, token)
+
+    stub = TrackStub()
+    factory = factory_for(stub)
+    tok_file = tmp_path / "tok.txt"
+    tok_file.write_text("it_" + "22" * 32 + "\n")
+    monkeypatch.setenv("REDEAL_TOKEN", "it_" + "99" * 32)
+
+    assert main(["inspect", DEAL, "--token", IT], client_factory=factory) == 0
+    assert main(["inspect", DEAL, "--token-file", str(tok_file)], client_factory=factory) == 0
+    assert seen_tokens == [IT, "it_" + "22" * 32]
+
+    salt_file = tmp_path / "salt.txt"
+    salt_file.write_text("22" * 32 + "\n")
+    monkeypatch.setenv("REDEAL_SALT", "99" * 32)
+
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
+    assert main(["reveal", DEAL, "--token", IT, "--input-stdin", "--salt", "11" * 32], client_factory=factory) == 0
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":2}'))
+    assert main(["reveal", DEAL, "--token", IT, "--input-stdin", "--salt-file", str(salt_file)], client_factory=factory) == 0
+    assert stub.reveal_calls == [(DEAL, {"bid": 1}, "11" * 32), (DEAL, {"bid": 2}, "22" * 32)]
+
+
+def test_salt_file_and_reveal_mode_edge_cases(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("REDEAL_TOKEN", raising=False)
+    monkeypatch.delenv("REDEAL_SALT", raising=False)
+    stub = StubClient()
+    factory = factory_for(stub)
+
+    rfile = tmp_path / "receipt.json"
+    rfile.write_text(SealReceipt(DEAL, 0, IT, "sha256:" + "11" * 32, {"bid": 1}, "aa" * 32).to_json())
+
+    assert main(["reveal", DEAL, "--token", IT, "--receipt-file", str(rfile), "--salt", "aa" * 32], client_factory=factory) == 1
+    assert "--salt/--salt-file require --input-stdin" in capsys.readouterr().err
+
+    salt_file = tmp_path / "salt.txt"
+    salt_file.write_text("aa" * 32)
+    assert main(["reveal", DEAL, "--token", IT, "--receipt-file", str(rfile), "--salt-file", str(salt_file)], client_factory=factory) == 1
+    assert "--salt/--salt-file require --input-stdin" in capsys.readouterr().err
+
+    monkeypatch.setenv("REDEAL_SALT", "bad salt")
+    assert main(["reveal", DEAL, "--token", IT, "--receipt-file", str(rfile)], client_factory=factory) == 0
+    monkeypatch.delenv("REDEAL_SALT", raising=False)
+
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
+    assert main(["reveal", DEAL, "--token", IT, "--input-stdin"], client_factory=factory) == 1
+    assert "salt required" in capsys.readouterr().err
+
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
+    assert main(["reveal", DEAL, "--token", IT, "--input-stdin", "--receipt-file", str(rfile), "--salt", "aa" * 32], client_factory=factory) == 1
+    assert "conflicting" in capsys.readouterr().err
+
+    bad_bytes = tmp_path / "bad_bytes.bin"
+    bad_bytes.write_bytes(b"\xff\xfe")
+    assert main(["inspect", DEAL, "--token-file", str(bad_bytes)], client_factory=factory) == 1
+    assert "utf-8" in capsys.readouterr().err.lower()
+
+    subdir = tmp_path / "dir"
+    subdir.mkdir()
+    big_file = tmp_path / "big.txt"
+    big_file.write_text("a" * 4097)
+    ws_file = tmp_path / "ws.txt"
+    ws_file.write_text("   \n")
+    inner_ws_file = tmp_path / "inner_ws.txt"
+    inner_ws_file.write_text("aa bb\n")
+
+    for bad_salt_path, expected_err in (
+        ("", "empty file path"),
+        (str(tmp_path / "missing.txt"), "No such file"),
+        (str(big_file), "too large"),
+        (str(subdir), "regular file"),
+        (str(ws_file), "invalid salt file"),
+        (str(inner_ws_file), "invalid salt file"),
+        (str(bad_bytes), "utf-8"),
+    ):
+        monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
+        assert main(["reveal", DEAL, "--token", IT, "--input-stdin", "--salt-file", bad_salt_path], client_factory=factory) == 1
+        assert expected_err.lower() in capsys.readouterr().err.lower()
+
+    monkeypatch.setenv("REDEAL_SALT", "a b")
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
+    assert main(["reveal", DEAL, "--token", IT, "--input-stdin"], client_factory=factory) == 1
+    assert "invalid REDEAL_SALT" in capsys.readouterr().err

@@ -99,6 +99,45 @@ def _nonempty(p):
     return p
 
 
+def _clean_secret(raw, label):
+    val = raw.strip()
+    if not val or not val.isascii() or not val.isprintable() or any(c.isspace() for c in val):
+        raise ValueError(f"invalid {label}")
+    return val
+
+
+def _read_secret_file(path, what):
+    p = Path(_nonempty(path))
+    if p.is_symlink():
+        raise ValueError(f"refusing symlink {what} file: {p}")
+    fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) != 0o100000:
+            raise ValueError(f"{what} file must be a regular file: {p}")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            data = f.read(4097)
+    finally:
+        os.close(fd)
+    if len(data) > 4096:
+        raise ValueError(f"{what} file too large")
+    return _clean_secret(data.decode("utf-8"), f"{what} file")
+
+
+def _resolve_secret(direct, file_path, env_var, what):
+    if direct is not None and file_path is not None:
+        raise ValueError(f"conflicting --{what} and --{what}-file flags")
+    if direct is not None:
+        return _clean_secret(direct, what)
+    if file_path is not None:
+        return _read_secret_file(file_path, what)
+    if env_var:
+        env = os.environ.get(env_var)
+        if env is not None and env.strip():
+            return _clean_secret(env, env_var)
+    raise ValueError(f"{what} required: set {env_var} or pass --{what}-file / --{what}")
+
+
 def _input(args):
     a = args
     given = [x for x in (a.input is not None, a.input_file is not None, bool(a.input_stdin)) if x]
@@ -174,7 +213,7 @@ def _parser():
     ps = {n: subs.add_parser(n, parents=[sub_p]) for n in "create inspect cancel seal wait reveal cert status verify".split()}  # noqa: SIM905
     for n in ("inspect", "cancel", "seal", "wait", "reveal"):
         opt(ps[n], "deal_id")
-        opt(ps[n], "--token", required=True)
+        opt(ps[n], "--token --token-file")
     p = ps["create"]
     opt(p, "--mechanism", required=True)
     opt(p, "--party", action="append", dest="parties")
@@ -196,10 +235,10 @@ def _parser():
     opt(p, "--no-auto-reveal", action="store_true")
     opt(p, "--receipt-file")
     opt(p, "--timeout", type=float, default=3600)
-    opt(ps["reveal"], "--receipt-file --salt")
+    opt(ps["reveal"], "--receipt-file --salt --salt-file")
     opt(ps["reveal"], "--input-stdin", action="store_true")
     opt(ps["cert"], "deal_or_cert_id")
-    opt(ps["cert"], "--token")
+    opt(ps["cert"], "--token --token-file")
     opt(ps["cert"], "--wait", action="store_true")
     opt(ps["verify"], "cert_file")
     opt(ps["verify"], "--pubkey", action="append", dest="pubkey")
@@ -308,10 +347,13 @@ def _wait(client, args, state_dir):
 def _reveal(client, args, state_dir):
     a, c = args, client
     if a.input_stdin:
-        if not a.salt:
-            raise ValueError("--salt is required with --input-stdin")
-        result = c.reveal(a.deal_id, a.token, _json_obj(sys.stdin.read(), "input"), a.salt)
+        if a.receipt_file is not None:
+            raise ValueError("conflicting --receipt-file and --input-stdin flags")
+        salt = _resolve_secret(a.salt, a.salt_file, "REDEAL_SALT", "salt")
+        result = c.reveal(a.deal_id, a.token, _json_obj(sys.stdin.read(), "input"), salt)
     else:
+        if a.salt is not None or a.salt_file is not None:
+            raise ValueError("--salt/--salt-file require --input-stdin")
         receipt = _pick_receipt(a, state_dir)
         if receipt is None:
             raise ValueError("receipt required: use --receipt-file or pending state receipt")
@@ -324,10 +366,11 @@ def _reveal(client, args, state_dir):
 def _cert(client, args, state_dir):
     a, c, ident = args, client, args.deal_or_cert_id
     if ident.startswith("c_"):
+        if a.token is not None or a.token_file is not None:
+            _resolve_secret(a.token, a.token_file, None, "token")
         cert = c.get_certificate(ident)
     elif ident.startswith("d_"):
-        if not a.token:
-            raise ValueError("--token is required to inspect a deal for its cert_id")
+        a.token = _resolve_secret(a.token, a.token_file, "REDEAL_TOKEN", "token")
         if a.wait:
             cert = c.wait_certificate(ident, a.token, receipt=_pending_receipt(state_dir, ident, a.token), auto_reveal=True)
         else:
@@ -372,6 +415,8 @@ def main(argv=None, client_factory=None):
     if args.command == "verify":
         return _verify(args)
     try:
+        if args.command in ("inspect", "cancel", "seal", "wait", "reveal"):
+            args.token = _resolve_secret(args.token, args.token_file, "REDEAL_TOKEN", "token")
         state_dir = Path(_nonempty(args.state_dir)) if getattr(args, "state_dir", None) is not None else _state_default()
         client = (client_factory or (lambda url: RedealClient(base_url=url)))(args.base_url or "https://redeal.dev")
         fn = {
