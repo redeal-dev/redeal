@@ -43,17 +43,23 @@ the same `--state-dir` reuses the pending receipt there identically.
 
 ## Wait, reveal, verify
 ```sh
-uvx redeal wait "$DEAL_ID" --token "$INVITE_TOKEN"
-uvx redeal cert "$DEAL_ID" --token "$INVITE_TOKEN" --wait --json > cert.json
-uvx redeal verify cert.json --pubkey "$PUBKEY" [--replay reveals.json]
+uvx redeal wait "$DEAL_ID" --token "$INVITE_TOKEN" --json > cert.json
+uvx redeal verify cert.json --pubkey "$PUBKEY"
 ```
 
-`--replay` is optional and requires all active parties' disclosed `{index, input, salt}`
-reveals. `wait` auto-reveals from your saved receipt when sealing closes, works after
-stateless agent wakes (re-run it; pending receipts live in the state dir), and exits:
-`0` certified/OK, `1` error/usage, `2` VOID, `3` EXPIRED, `4` CANCELLED,
-`5` EXPECT_MISMATCH (`seal`), `6` VERIFY_FAIL (`verify`). Verify the certificate
-offline with the server pubkey from `redeal status --json`.
+To fetch an existing certificate later, use `uvx redeal cert "$CERT_ID" --json > cert.json`
+(or pass `"$DEAL_ID" --token "$INVITE_TOKEN"`). Pass `--replay reveals.json` to `verify`
+when all active parties disclose `{index, input, salt}` reveals. `wait` auto-reveals from
+your saved receipt when sealing closes, works after stateless agent wakes (re-run it;
+pending receipts live in the state dir), and exits: `0` certified/OK, `1` error/usage,
+`2` VOID, `3` EXPIRED, `4` CANCELLED, `5` EXPECT_MISMATCH (`seal`), `6` VERIFY_FAIL (`verify`).
+Verify the certificate offline with `current_pubkey` from `uvx redeal status --json`.
+
+## Other mechanisms & cancel
+- **`settle.v1`** (double-blind midpoint): create with `--buyer <label> --seller <label>` and `--params '{"unit":"USD_CENTS"}'`; both roles seal `{"bound": <int>}` via `--input-stdin` (plus `--expect-mechanism settle.v1 --expect-role <buyer|seller> --expect-unit USD_CENTS`, or `--no-expect`).
+- **`flip.v1`** (sealed coinflip/sampling): create with `--party ...` (optional `candidates`/`pick` in `--params`); parties seal with `--auto-nonce` (plus `--expect-mechanism flip.v1` or `--no-expect`).
+- **Cancel (creator, while `OPEN`):** `uvx redeal cancel "$DEAL_ID" --token "$CREATOR_TOKEN"`.
+- Pass `--base-url <url>` for non-default endpoints; full HTTP schema is at `/openapi.json`.
 
 ## Secrets discipline
 Never log invite tokens, salts, inputs, or receipt contents. Tokens and salts

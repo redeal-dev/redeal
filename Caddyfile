@@ -144,3 +144,98 @@ api.redeal.dev {
 	}
 	log_skip @redact
 }
+
+www.redeal.dev {
+	tls {
+		protocols tls1.3
+		curves x25519mlkem768 x25519 secp384r1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	redir https://redeal.dev{uri} permanent
+}
+
+stage.redeal.dev {
+	tls {
+		protocols tls1.3
+		curves x25519mlkem768 x25519 secp384r1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		Referrer-Policy "no-referrer"
+		Cache-Control "no-store"
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+
+	request_body {
+		max_size 64KiB
+	}
+
+	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel
+	request_body @small {
+		max_size 4KiB
+	}
+
+	@v1 path /v1/*
+	handle @v1 {
+		reverse_proxy 127.0.0.1:8081 {
+			header_up X-Real-IP {remote_host}
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+		}
+	}
+
+	@asset path /d/*.js /d/*.css /c/*.js /c/*.css /jcs-bigint.js /style.css /vendor/* /skill.md /openapi.json
+	handle @asset {
+		root * /srv/redeal-stage/site
+		file_server
+	}
+
+	@dpage path /d/*
+	handle @dpage {
+		root * /srv/redeal-stage/site/d
+		try_files {path} /index.html
+		file_server
+	}
+
+	@cpage path /c/*
+	handle @cpage {
+		root * /srv/redeal-stage/site/c
+		try_files {path} /index.html
+		file_server
+	}
+
+	handle {
+		root * /srv/redeal-stage/site
+		try_files {path} {path}/index.html /index.html
+		file_server
+	}
+
+	@redact path /v1/certificates/* /c/*
+	log {
+		output file /var/log/caddy/redeal-stage-access.log {
+			roll_size 10mb
+			roll_keep 5
+		}
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>Referer delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+	log_skip @redact
+}
