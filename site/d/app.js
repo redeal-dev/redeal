@@ -706,6 +706,14 @@ function renderSeal(deal, entry) {
     const scale = scaleOf(unit)
     const prefix = keyName === 'bound' ? 'Your bound' : 'Your bid'
     root.append(labeled(prefix + ' (' + (unit || 'units') + ')', 'amount-input'))
+    if (scale > 0) {
+      root.append(
+        para(
+          'Enter major units with up to 2 decimals (e.g. 3800.00 = 380000 ' + unit + ').',
+          'muted',
+        ),
+      )
+    }
     const amount = el('input')
     amount.type = 'text'
     amount.id = 'amount-input'
@@ -714,8 +722,13 @@ function renderSeal(deal, entry) {
     preview.id = 'amount-preview'
     amount.addEventListener('input', () => {
       const p = parseDecimal(amount.value, scale)
-      const s = p.error || p.value.toString()
-      preview.textContent = p.error ? 'Invalid: ' + s : 'Integer units: ' + s
+      if (p.error) {
+        preview.textContent = 'Invalid: ' + p.error
+      } else {
+        const s = p.value.toString()
+        preview.textContent =
+          scale > 0 ? fmtUnits(p.value, unit) + ' — Integer units: ' + s : 'Integer units: ' + s
+      }
     })
     root.append(amount, preview)
     buildInput = () => {
@@ -972,7 +985,7 @@ if (!dealId) {
     try {
       history.replaceState(null, '', location.pathname)
     } catch {
-      strippedSecret = true
+      /* ignore history failure */
     }
   }
   document.title = 'Create a deal — Redeal'

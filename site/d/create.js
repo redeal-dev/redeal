@@ -87,7 +87,7 @@ function makeSelect(id, options, selected) {
 }
 
 function makeLinkRow(ui, id, labelText, link) {
-  const { el, para, btn, labeled } = ui
+  const { el, btn, labeled } = ui
   const row = el('div')
   const box = makeInput(id, link, 'link-input')
   box.readOnly = true
@@ -111,7 +111,6 @@ function makeLinkRow(ui, id, labelText, link) {
   open.rel = 'noopener noreferrer'
   actions.append(copyBtn, open, status)
   row.append(labeled(labelText, id), box, actions)
-  if (!labelText) row.append(para(''))
   return row
 }
 
@@ -139,15 +138,16 @@ function validCreated(data, partyCount) {
   return true
 }
 
+function addDeadlineLi(el, list, label, ts, serverNow) {
+  if (ts == null) return
+  const rel =
+    serverNow != null ? ' (in ' + fmtDuration(Math.max(0, ts - serverNow)) + ')' : ''
+  list.append(el('li', label + ': ' + safeIso(ts) + rel))
+}
+
 function renderCreated(root, ui, data, meta) {
   const { el, para, btn, downloadText, str, num, arrVal } = ui
   root.replaceChildren()
-  const nav = el('nav')
-  const home = el('a', 'Home')
-  home.href = '/'
-  const verify = el('a', 'Verify certificate')
-  verify.href = '/c/'
-  nav.append(home, verify)
   const warn = para(
     'Save these private links now — tokens are shown once and cannot be recovered.',
     'secret',
@@ -159,24 +159,14 @@ function renderCreated(root, ui, data, meta) {
   const dealId = str(data, 'deal_id')
   const creatorToken = str(data, 'creator_token')
   const serverNow = num(data, 'server_now')
-  const commitTs = num(data, 'commit_deadline')
-  const revealTs = num(data, 'reveal_deadline')
   const sum = el('ul')
   sum.append(
     el('li', 'Deal ID: ' + dealId),
     el('li', 'Mechanism: ' + meta.mechanism),
     el('li', 'State: ' + str(data, 'state')),
   )
-  if (commitTs != null) {
-    const rel =
-      serverNow != null ? ' (in ' + fmtDuration(Math.max(0, commitTs - serverNow)) + ')' : ''
-    sum.append(el('li', 'Commit deadline: ' + safeIso(commitTs) + rel))
-  }
-  if (revealTs != null) {
-    const rel =
-      serverNow != null ? ' (in ' + fmtDuration(Math.max(0, revealTs - serverNow)) + ')' : ''
-    sum.append(el('li', 'Reveal deadline: ' + safeIso(revealTs) + rel))
-  }
+  addDeadlineLi(el, sum, 'Commit deadline', num(data, 'commit_deadline'), serverNow)
+  addDeadlineLi(el, sum, 'Reveal deadline', num(data, 'reveal_deadline'), serverNow)
   const creatorRow = makeLinkRow(
     ui,
     'creator-link',
@@ -219,8 +209,9 @@ function renderCreated(root, ui, data, meta) {
       resetBtn.hidden = false
     }),
   )
+  const foot = el('div', null, 'row-actions')
+  foot.append(dlBtn, resetBtn)
   root.append(
-    nav,
     warn,
     guide,
     el('h2', 'Deal created'),
@@ -229,23 +220,47 @@ function renderCreated(root, ui, data, meta) {
     creatorRow,
     el('h2', 'Party invite links'),
     partyBox,
-    el('div', null, 'row-actions'),
+    foot,
     confirmRow,
   )
-  root.lastElementChild.previousElementSibling.append(dlBtn, resetBtn)
+}
+
+function readUnit() {
+  const unit = (document.getElementById('unit').value || '').trim()
+  if (!/^[\x21-\x7e]{1,32}$/.test(unit)) {
+    return { error: 'Unit must be 1 to 32 printable ASCII characters without spaces.' }
+  }
+  return { unit }
+}
+
+function readItem(paramPairs) {
+  const item = (document.getElementById('item').value || '').trim()
+  if (!item) return null
+  if (!isPrintable(item) || utf8Bytes(item).length > 256) {
+    return 'Item must be 1 to 256 printable UTF-8 bytes.'
+  }
+  paramPairs.push(['item', item])
+  return null
+}
+
+function readParties(partyObjs) {
+  const res = checkStrings(
+    parseLines(document.getElementById('parties').value),
+    64,
+    2,
+    64,
+    'party label',
+    'Duplicate party label',
+  )
+  if (res.error) return { error: res.error }
+  for (const lbl of res.items) partyObjs.push(mkObj([['label', lbl]]))
+  return { count: res.items.length }
 }
 
 export function renderCreate(root, ui, opts) {
   const { el, para, btn, labeled, scaleOf, fmtUnits, parseDecimal, apiErrText, sha256File } = ui
   root.replaceChildren()
-  const nav = el('nav')
-  const home = el('a', 'Home')
-  home.href = '/'
-  const verify = el('a', 'Verify certificate')
-  verify.href = '/c/'
-  nav.append(home, verify)
   root.append(
-    nav,
     para(
       'Create a sealed deal to generate one-time creator and party invite links. To join an ' +
         'existing deal, open the /d/DEAL_ID#... link shared by the creator.',
@@ -307,6 +322,25 @@ export function renderCreate(root, ui, opts) {
     return unitEl
   }
 
+  function addPartiesField(container, defText) {
+    const partiesEl = el('textarea')
+    partiesEl.id = 'parties'
+    partiesEl.value = draft.partiesDirty ? draft.parties : defText
+    partiesEl.addEventListener('input', () => {
+      draft.parties = partiesEl.value
+      draft.partiesDirty = true
+    })
+    container.append(labeled('Parties (one label per line, 2 to 64)', 'parties'), partiesEl)
+  }
+
+  function addItemField(container) {
+    const itemEl = makeInput('item', draft.item)
+    itemEl.addEventListener('input', () => {
+      draft.item = itemEl.value
+    })
+    container.append(labeled('Item description (optional)', 'item'), itemEl)
+  }
+
   function renderMechFields() {
     const mech = mechSel.value
     mechFields.replaceChildren()
@@ -356,33 +390,18 @@ export function renderCreate(root, ui, opts) {
         syncBound()
       })
       syncBound()
-      const partiesEl = el('textarea')
-      partiesEl.id = 'parties'
-      partiesEl.value = draft.partiesDirty ? draft.parties : 'vendor_a\nvendor_b'
-      partiesEl.addEventListener('input', () => {
-        draft.parties = partiesEl.value
-        draft.partiesDirty = true
-      })
+      mechFields.append(boundLab, boundEl, preview)
+      addPartiesField(mechFields, 'vendor_a\nvendor_b')
       const minEl = makeInput('min-commits', draft.minCommits, null, 'numeric')
       minEl.addEventListener('input', () => {
         draft.minCommits = minEl.value
       })
-      const itemEl = makeInput('item', draft.item)
-      itemEl.addEventListener('input', () => {
-        draft.item = itemEl.value
-      })
       mechFields.append(
-        boundLab,
-        boundEl,
-        preview,
-        labeled('Parties (one label per line, 2 to 64)', 'parties'),
-        partiesEl,
         labeled('Min commits (optional)', 'min-commits'),
         minEl,
         para('Minimum committed parties required to reveal, default 2.', 'muted'),
-        labeled('Item description (optional)', 'item'),
-        itemEl,
       )
+      addItemField(mechFields)
       return
     }
     if (mech === 'settle.v1') {
@@ -401,20 +420,10 @@ export function renderCreate(root, ui, opts) {
         sellerEl,
       )
       addUnitField(mechFields)
-      const itemEl = makeInput('item', draft.item)
-      itemEl.addEventListener('input', () => {
-        draft.item = itemEl.value
-      })
-      mechFields.append(labeled('Item description (optional)', 'item'), itemEl)
+      addItemField(mechFields)
       return
     }
-    const partiesEl = el('textarea')
-    partiesEl.id = 'parties'
-    partiesEl.value = draft.partiesDirty ? draft.parties : 'alice\nbob'
-    partiesEl.addEventListener('input', () => {
-      draft.parties = partiesEl.value
-      draft.partiesDirty = true
-    })
+    addPartiesField(mechFields, 'alice\nbob')
     const candEl = el('textarea')
     candEl.id = 'candidates'
     candEl.value = draft.candidates
@@ -426,8 +435,6 @@ export function renderCreate(root, ui, opts) {
       draft.pick = pickEl.value
     })
     mechFields.append(
-      labeled('Parties (one label per line, 2 to 64)', 'parties'),
-      partiesEl,
       labeled('Candidates (optional, one per line — defaults to party labels)', 'candidates'),
       candEl,
       labeled('Pick count (optional, default 1)', 'pick'),
@@ -533,42 +540,25 @@ export function renderCreate(root, ui, opts) {
       partyObjs.push(mkObj([['label', buyer], ['role', 'buyer']]))
       partyObjs.push(mkObj([['label', seller], ['role', 'seller']]))
       partyCount = 2
-      const unit = (document.getElementById('unit').value || '').trim()
-      if (!/^[\x21-\x7e]{1,32}$/.test(unit)) {
-        return { error: 'Unit must be 1 to 32 printable ASCII characters without spaces.' }
-      }
-      paramPairs.push(['unit', unit])
-      const item = (document.getElementById('item').value || '').trim()
-      if (item) {
-        if (!isPrintable(item) || utf8Bytes(item).length > 256) {
-          return { error: 'Item must be 1 to 256 printable UTF-8 bytes.' }
-        }
-        paramPairs.push(['item', item])
-      }
+      const uRes = readUnit()
+      if (uRes.error) return { error: uRes.error }
+      paramPairs.push(['unit', uRes.unit])
+      const itemErr = readItem(paramPairs)
+      if (itemErr) return { error: itemErr }
     } else if (mech === 'auction.v1') {
       const dir = document.getElementById('direction').value
-      const unit = (document.getElementById('unit').value || '').trim()
-      if (!/^[\x21-\x7e]{1,32}$/.test(unit)) {
-        return { error: 'Unit must be 1 to 32 printable ASCII characters without spaces.' }
-      }
-      paramPairs.push(['direction', dir], ['unit', unit])
+      const uRes = readUnit()
+      if (uRes.error) return { error: uRes.error }
+      paramPairs.push(['direction', dir], ['unit', uRes.unit])
       const boundRaw = (document.getElementById('bound').value || '').trim()
       if (boundRaw) {
-        const parsed = parseDecimal(boundRaw, scaleOf(unit))
+        const parsed = parseDecimal(boundRaw, scaleOf(uRes.unit))
         if (parsed.error) return { error: 'Bound: ' + parsed.error }
         paramPairs.push(['bound', parsed.value])
       }
-      const pRes = checkStrings(
-        parseLines(document.getElementById('parties').value),
-        64,
-        2,
-        64,
-        'party label',
-        'Duplicate party label',
-      )
+      const pRes = readParties(partyObjs)
       if (pRes.error) return { error: pRes.error }
-      for (const lbl of pRes.items) partyObjs.push(mkObj([['label', lbl]]))
-      partyCount = pRes.items.length
+      partyCount = pRes.count
       const minRaw = (document.getElementById('min-commits').value || '').trim()
       if (minRaw) {
         const mc = parseUint(minRaw)
@@ -577,25 +567,12 @@ export function renderCreate(root, ui, opts) {
         }
         paramPairs.push(['min_commits', mc])
       }
-      const item = (document.getElementById('item').value || '').trim()
-      if (item) {
-        if (!isPrintable(item) || utf8Bytes(item).length > 256) {
-          return { error: 'Item must be 1 to 256 printable UTF-8 bytes.' }
-        }
-        paramPairs.push(['item', item])
-      }
+      const itemErr = readItem(paramPairs)
+      if (itemErr) return { error: itemErr }
     } else {
-      const pRes = checkStrings(
-        parseLines(document.getElementById('parties').value),
-        64,
-        2,
-        64,
-        'party label',
-        'Duplicate party label',
-      )
+      const pRes = readParties(partyObjs)
       if (pRes.error) return { error: pRes.error }
-      for (const lbl of pRes.items) partyObjs.push(mkObj([['label', lbl]]))
-      partyCount = pRes.items.length
+      partyCount = pRes.count
       const candRaw = (document.getElementById('candidates').value || '').trim()
       let candCount = partyCount
       if (candRaw) {

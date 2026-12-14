@@ -310,11 +310,12 @@ def test_browser_create_auction_roundtrip_and_mechanisms(stack):
         assert dl_obj["external_ref"] == "rfq-e2e"
         assert len(dl_obj["parties"]) == 2
 
-        # Copy button feedback.
+        # Copy button feedback + clipboard content.
         page.locator("#creator-link ~ .row-actions button").click()
         expect_text(page, "Copied.")
-
         creator_url = page.input_value("#creator-link")
+        assert page.evaluate("navigator.clipboard.readText()") == creator_url
+
         party0_url = page.input_value("#party-link-0")
         party1_url = page.input_value("#party-link-1")
 
@@ -376,6 +377,22 @@ def test_browser_create_auction_roundtrip_and_mechanisms(stack):
         page.wait_for_selector("#party-link-0")
         expect_text(page, "#0 acme (buyer)")
         expect_text(page, "#1 globex (seller)")
+        s_creator = page.input_value("#creator-link")
+        s_did, s_ct = s_creator.split("/d/")[1].split("#")
+        s_deal = client.get_deal(s_did, s_ct)
+        assert s_deal.mechanism == "settle.v1"
+        assert s_deal.params["unit"] == "USD_CENTS"
+        assert [p.role for p in s_deal.parties] == ["buyer", "seller"]
+        s_p0 = ctx.new_page()
+        _attach_err_listeners(s_p0, errors)
+        s_p0.goto(page.input_value("#party-link-0"))
+        s_p0.wait_for_selector("#amount-input")
+        expect_text(s_p0, "Your party: acme")
+        expect_text(s_p0, "Your role: buyer")
+        expect_text(s_p0, "Your bound (USD_CENTS)")
+        s_p0.fill("#amount-input", "150.00")
+        expect_text(s_p0, "150.00 USD_CENTS (15000)")
+        s_p0.close()
 
         page.get_by_role("button", name="Create another deal").click()
         page.get_by_role("button", name="Confirm new deal").click()
@@ -387,6 +404,12 @@ def test_browser_create_auction_roundtrip_and_mechanisms(stack):
         page.click("#create-submit")
         page.wait_for_selector("#party-link-0")
         expect_text(page, "Mechanism: flip.v1")
+        f_creator = page.input_value("#creator-link")
+        f_did, f_ct = f_creator.split("/d/")[1].split("#")
+        f_deal = client.get_deal(f_did, f_ct)
+        assert f_deal.mechanism == "flip.v1"
+        assert f_deal.params["candidates"] == ["edge", "heads", "tails"]
+        assert f_deal.params["pick"] == 2
 
         page.get_by_role("button", name="Create another deal").click()
         page.get_by_role("button", name="Confirm new deal").click()
