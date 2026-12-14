@@ -1,0 +1,323 @@
+"""Offline ML-DSA-65 verification (spec 8.1)."""
+
+import hashlib
+import struct
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+
+from .jcs import MAX_BID, commitment_of, is_lower_hex, jcs_bytes, parse_strict, validate_salt, validate_value
+
+_PROPS = {
+    "auction.v1": ["sealed_bidding"],
+    "settle.v1": ["sealed_offers", "individual_rationality", "budget_balance"],
+    "flip.v1": ["verifiability", "commit_reveal_randomness"],
+}
+_BIDI = {0x061C, 0xFEFF} | set(range(0x200B, 0x2010)) | set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A))
+
+
+def _req(cond, msg):
+    if not cond:
+        raise ValueError(msg)
+
+
+def _is_printable(s):
+    return (
+        isinstance(s, str)
+        and bool(s.strip())
+        and all(ord(c) >= 0x20 and not 0x7F <= ord(c) <= 0x9F and ord(c) not in _BIDI for c in s)
+    )
+
+
+def _unit_ok(u):
+    return isinstance(u, str) and 1 <= len(u) <= 32 and all(0x21 <= ord(c) <= 0x7E for c in u)
+
+
+def _sha(data):
+    return hashlib.sha256(data).digest()
+
+
+def flip_entropy(deal_id, nonces_hex):
+    pre = b"redeal/flip-entropy:" + str(deal_id).encode()
+    for nonce in nonces_hex:
+        raw = bytes.fromhex(nonce)
+        pre += struct.pack(">H", len(raw)) + raw
+    return _sha(pre)
+
+
+def _auction(deal_id, params, parties, inputs):
+    bound, direction = params.get("bound"), params["direction"]
+    qual = [
+        i for i, x in enumerate(inputs) if bound is None or (x["bid"] <= bound if direction == "reverse" else x["bid"] >= bound)
+    ]
+    result = {
+        "method": "sealed_auction",
+        "direction": direction,
+        "outcome": "no_award",
+        "winner": None,
+        "winner_index": None,
+        "price": None,
+        "unit": params["unit"],
+        "min_commits": params.get("min_commits", 2),
+        "bid_count": len(inputs),
+        "qualifying_count": len(qual),
+    }
+    if bound is not None:
+        result["bound"] = bound
+    if qual:
+        best = min(inputs[i]["bid"] for i in qual) if direction == "reverse" else max(inputs[i]["bid"] for i in qual)
+        tied = [i for i in qual if inputs[i]["bid"] == best]
+        winner = tied[0]
+        if len(tied) > 1:
+            c_all = ":".join(p["commitment"] for p in parties)
+            winner = min(
+                tied,
+                key=lambda i: _sha(
+                    f"redeal/tie:{deal_id}:{c_all}:{parties[i].get('index', i)}:{parties[i]['commitment']}".encode()
+                ),
+            )
+        result.update(
+            outcome="awarded", winner=parties[winner]["label"], winner_index=parties[winner].get("index", winner), price=best
+        )
+    return result, ["sealed_bidding"]
+
+
+def _settle(deal_id, params, parties, inputs):
+    _req(len(parties) == 2 and len(inputs) == 2, "bad settle parties")
+    buyer, seller = inputs[0]["bound"], inputs[1]["bound"]
+    if buyer < seller:
+        outcome, price = "no_deal", None
+    else:
+        outcome, price = "settled", (buyer + seller) // 2
+        if (buyer + seller) % 2:
+            pre = f"redeal/settle-round:{deal_id}:{parties[0]['commitment']}:{parties[1]['commitment']}".encode()
+            price += _sha(pre)[0] & 1
+    return {"method": "double_blind_midpoint", "outcome": outcome, "price": price, "unit": params["unit"]}, list(
+        _PROPS["settle.v1"]
+    )
+
+
+def _flip(deal_id, params, parties, inputs, salts):
+    candidates = sorted(params["candidates"], key=lambda s: s.encode("utf-8"))
+    pick, nonces = params.get("pick", 1), [x["nonce"] for x in inputs]
+    entropy, arr = flip_entropy(deal_id, nonces), list(candidates)
+    for k in range(min(pick, len(arr) - 1)):
+        rem = 0
+        for byte in _sha(b"redeal/flip-step:" + entropy + b":" + str(k).encode()):
+            rem = (rem * 256 + byte) % (len(arr) - k)
+        arr[k], arr[k + rem] = arr[k + rem], arr[k]
+    reveals = [{"index": parties[i].get("index", i), "nonce": nonces[i], "salt": salts[i]} for i in range(len(inputs))]
+    result = {
+        "method": "fisher_yates_sha256",
+        "winner": arr[0],
+        "selected": arr[:pick],
+        "candidates": candidates,
+        "pick": pick,
+        "entropy": "sha256:" + entropy.hex(),
+        "reveals": reveals,
+    }
+    return result, list(_PROPS["flip.v1"])
+
+
+def compute_result(mechanism, deal_id, params, parties, inputs, salts=None):
+    if mechanism == "auction.v1":
+        return _auction(deal_id, params or {}, parties, inputs)
+    if mechanism == "settle.v1":
+        return _settle(deal_id, params or {}, parties, inputs)
+    if mechanism == "flip.v1":
+        return _flip(deal_id, params or {}, parties, inputs, salts or [])
+    raise ValueError(f"unknown mechanism: {mechanism}")
+
+
+def _load(cert):
+    value = (
+        parse_strict(cert) if isinstance(cert, (str, bytes)) else cert if isinstance(cert, dict) else _req(False, "bad cert type")
+    )
+    if isinstance(cert, dict):
+        validate_value(cert, ValueError)
+    _req(isinstance(value, dict), "bad cert")
+    return value
+
+
+def _hex_pref(v, pref, nbytes):
+    return isinstance(v, str) and v.startswith(pref) and is_lower_hex(v[len(pref) :], nbytes, nbytes)
+
+
+def _structural(cert):
+    g = cert.get
+    _req(g("cert_version") == "2", "bad version")
+    outcome, mech, parties = g("outcome"), g("mechanism"), g("parties")
+    _req(outcome in ("COMPUTED", "VOID") and mech in _PROPS, "bad outcome/mechanism")
+    _req(_hex_pref(g("cert_id"), "c_", 32) and _hex_pref(g("deal_id"), "d_", 32), "bad cert/deal id")
+    _req("terms_hash" not in cert or _hex_pref(g("terms_hash"), "sha256:", 32), "bad terms_hash")
+    _req(
+        "external_ref" not in cert or (_is_printable(g("external_ref")) and len(g("external_ref").encode()) <= 128),
+        "bad external_ref",
+    )
+    _req(isinstance(parties, list) and (len(parties) == 2 if mech == "settle.v1" else 2 <= len(parties) <= 64), "bad parties")
+    labels = set()
+    for i, p in enumerate(parties):
+        _req(isinstance(p, dict) and type(p.get("index")) is int and p["index"] == i, "bad party")
+        lbl = p.get("label")
+        _req(isinstance(lbl, str) and _is_printable(lbl) and lbl.strip() == lbl and 1 <= len(lbl.encode()) <= 64, "bad label")
+        _req(lbl not in labels, "dup label")
+        labels.add(lbl)
+        _req(p.get("role") == ("buyer" if i == 0 else "seller") if mech == "settle.v1" else "role" not in p, "bad role")
+        _req("did_not_bid" not in p or (p["did_not_bid"] is True and mech == "auction.v1"), "bad did_not_bid")
+        if p.get("did_not_bid"):
+            _req("commitment" not in p, "bad commitment")
+        else:
+            _req(_hex_pref(p.get("commitment"), "sha256:", 32), "bad/missing commitment")
+    result = g("result")
+    if outcome == "VOID":
+        vf = g("void_flakers")
+        _req(result is None and g("properties") == [] and isinstance(vf, list) and vf, "bad VOID")
+        prev = -1
+        for fl in vf:
+            idx = fl.get("index") if isinstance(fl, dict) else None
+            _req(type(idx) is int and prev < idx < len(parties), "bad flaker index")
+            prev, pt = idx, parties[idx]
+            _req(
+                not pt.get("did_not_bid") and fl.get("label") == pt["label"] and fl.get("commitment") == pt.get("commitment"),
+                "bad flaker",
+            )
+    else:
+        _req("void_flakers" not in cert and isinstance(result, dict) and g("properties") == _PROPS[mech], "bad COMPUTED")
+        _req(any(not p.get("did_not_bid") for p in parties), "no active parties")
+    t = g("timing")
+    _req(
+        isinstance(t, dict) and all(type(t.get(k)) is int for k in ("created_at", "commits_closed_at", "computed_at")), "bad timing"
+    )
+    if outcome == "COMPUTED":
+        _req(
+            type(t.get("reveals_closed_at")) is int
+            and t["created_at"] <= t["commits_closed_at"] <= t["reveals_closed_at"] <= t["computed_at"],
+            "bad timing order",
+        )
+    else:
+        _req("reveals_closed_at" not in t and t["created_at"] <= t["commits_closed_at"] <= t["computed_at"], "bad timing order")
+    return outcome, mech, parties, result
+
+
+def _seq(val, msg):
+    _req(not isinstance(val, (str, bytes, dict)), msg)
+    try:
+        return list(val)
+    except TypeError as exc:
+        raise ValueError(msg) from exc
+
+
+def _pubkeys(pubkeys):
+    items = [pubkeys] if isinstance(pubkeys, str) else _seq(pubkeys, "bad pubkeys")
+    _req(items, "empty pubkeys")
+    seen, out = set(), []
+    for item in items:
+        _req(_hex_pref(item, "mldsa65:", 1952) and item not in seen, "bad/duplicate pubkey")
+        seen.add(item)
+        out.append(bytes.fromhex(item[8:]))
+    return out
+
+
+def _verify_sig(cert, pubkeys):
+    s = cert.get("signature")
+    _req(_hex_pref(s, "mldsa65:", 3309), "bad sig")
+    msg = jcs_bytes({k: v for k, v in cert.items() if k != "signature"})
+    for raw in _pubkeys(pubkeys):
+        try:
+            MLDSA65PublicKey.from_public_bytes(raw).verify(bytes.fromhex(s[8:]), msg, context=b"")
+            return True
+        except (InvalidSignature, ValueError, TypeError):
+            continue
+    raise ValueError("bad signature")
+
+
+def _flip_auto(cert, parties, result):
+    g, h, reveals = result.get, is_lower_hex, result.get("reveals")
+    _req(isinstance(reveals, list) and len(reveals) == len(parties) and g("method") == "fisher_yates_sha256", "bad flip result")
+    for i, e in enumerate(reveals):
+        _req(isinstance(e, dict) and type(e.get("index")) is int and e["index"] == i, "bad reveal")
+        _req(not parties[i].get("did_not_bid") and h(e.get("nonce"), 16, 64) and h(e.get("salt"), 16, 64), "bad nonce/salt")
+        _req(commitment_of({"nonce": e["nonce"]}, e["salt"]) == parties[i].get("commitment"), "bad commitment")
+    cand = g("candidates")
+    _req(
+        isinstance(cand, list) and 2 <= len(cand) <= 128 and all(_is_printable(c) and 1 <= len(c.encode()) <= 64 for c in cand),
+        "bad cand",
+    )
+    _req(len(set(cand)) == len(cand) and cand == sorted(cand, key=lambda s: s.encode("utf-8")), "unsorted/dup candidates")
+    _req(type(g("pick")) is int and 1 <= g("pick") <= len(cand), "bad pick")
+    nonces = [r["nonce"] for r in reveals]
+    _req(g("entropy") == "sha256:" + flip_entropy(cert["deal_id"], nonces).hex(), "bad entropy")
+    rec, _ = _flip(cert["deal_id"], result, parties, [{"nonce": n} for n in nonces], [r["salt"] for r in reveals])
+    _req(jcs_bytes(rec) == jcs_bytes(result), "result mismatch")
+
+
+def _v_input(mech, inp):
+    _req(isinstance(inp, dict), "bad input")
+    validate_value(inp, ValueError)
+    key = {"auction.v1": "bid", "settle.v1": "bound", "flip.v1": "nonce"}[mech]
+    _req(set(inp) == {key}, "bad input keys")
+    v = inp[key]
+    _req(is_lower_hex(v, 16, 64) if key == "nonce" else type(v) is int and 0 <= v <= MAX_BID, "bad input value")
+
+
+def _normalize(mech, reveals, parties):
+    by_pos, out = {p["index"]: p for p in parties}, {}
+    for e in _seq(reveals, "bad reveals"):
+        if not isinstance(e, dict):
+            e = {
+                "index": getattr(e, "party_index", getattr(e, "index", None)),
+                "input": getattr(e, "input", None),
+                "salt": getattr(e, "salt", None),
+            }
+        idx, inp, salt = e.get("index", e.get("party_index")), e.get("input"), e.get("salt")
+        inp = {"nonce": e["nonce"]} if inp is None and "nonce" in e else inp
+        _req(type(idx) is int and idx not in out and idx in by_pos, "bad reveal index")
+        party = by_pos[idx]
+        _req(not party.get("did_not_bid"), "did_not_bid reveal")
+        _v_input(mech, inp) if mech is not None else (_req(isinstance(inp, dict), "bad input"), validate_value(inp, ValueError))
+        validate_salt(salt)
+        _req(commitment_of(inp, salt) == party.get("commitment"), "bad commitment")
+        out[idx] = (inp, salt)
+    return out
+
+
+def _params(mech, result, n_parties):
+    if mech == "auction.v1":
+        _req(result.get("direction") in ("reverse", "forward") and _unit_ok(result.get("unit")), "bad auction params")
+        mc = result.get("min_commits")
+        _req(type(mc) is int and 2 <= mc <= n_parties, "bad min_commits")
+        p = {"direction": result["direction"], "unit": result["unit"], "min_commits": mc}
+        if "bound" in result:
+            _req(type(result["bound"]) is int and 0 <= result["bound"] <= MAX_BID, "bad bound")
+            p["bound"] = result["bound"]
+        return p
+    if mech == "settle.v1":
+        _req(_unit_ok(result.get("unit")), "bad unit")
+        return {"unit": result["unit"]}
+    return {"candidates": result.get("candidates"), "pick": result.get("pick")}
+
+
+def verify_certificate(cert, *, pubkeys, reveals=None):
+    value = _load(cert)
+    outcome, mech, parties, result = _structural(value)
+    _verify_sig(value, pubkeys)
+    if outcome == "COMPUTED" and mech == "flip.v1":
+        _flip_auto(value, parties, result)
+    if reveals is not None:
+        _req(outcome != "VOID", "VOID reveals: use verify_commitments")
+        by_idx = _normalize(mech, reveals, parties)
+        active = [p for p in parties if not p.get("did_not_bid")]
+        _req(set(by_idx) == {p["index"] for p in active}, "reveals must cover active")
+        ins, salts = [by_idx[p["index"]][0] for p in active], [by_idx[p["index"]][1] for p in active]
+        rec, props = compute_result(mech, value["deal_id"], _params(mech, result, len(parties)), active, ins, salts)
+        _req(jcs_bytes(rec) == jcs_bytes(result) and props == value.get("properties"), "result mismatch")
+    return True
+
+
+def verify_commitments(cert, reveals, *, pubkeys=None):
+    value = _load(cert)
+    _o, _m, parties, _r = _structural(value)
+    if pubkeys is not None:
+        _verify_sig(value, pubkeys)
+    _req(_normalize(None, reveals, parties), "empty reveals")
+    return True

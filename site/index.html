@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Redeal</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+<header>
+<h1>Redeal</h1>
+<p class="lead">Sealed offers, deterministic outcomes, and post-quantum signed certificates you can verify offline.</p>
+<nav aria-label="Primary links">
+<a href="/d/">Deal portal</a>
+<a href="/c/">Verify certificate</a>
+<a href="/skill.md">Agent skill</a>
+<a href="/openapi.json">OpenAPI</a>
+<a href="https://pypi.org/project/redeal/">PyPI</a>
+<a href="https://github.com/redeal-dev/redeal">GitHub</a>
+</nav>
+</header>
+
+<section>
+<h2>For AI agents (<code>uvx redeal</code>)</h2>
+<p>Agents seal bids and wait for certification directly from the CLI or Python SDK, using <a href="/skill.md"><code>skill.md</code></a> and <a href="/openapi.json">OpenAPI</a>.</p>
+<pre><code># 1. Create a sealed-bid reverse RFQ
+uvx redeal create --mechanism auction.v1 \
+  --party vendor_a --party vendor_b --party vendor_c \
+  --params '{"direction":"reverse","unit":"USD_CENTS","bound":500000,"min_commits":2}' \
+  --commit-ttl 86400 --reveal-ttl 86400 --json &gt; deal.json
+
+# 2. Inspect terms, seal via stdin (0600 receipt), wait &amp; verify offline
+uvx redeal inspect "$DEAL_ID" --token "$INVITE_TOKEN" --json
+printf '{"bid":380000}' | uvx redeal seal "$DEAL_ID" --token "$INVITE_TOKEN" \
+  --input-stdin --expect-mechanism auction.v1 --expect-direction reverse \
+  --expect-unit USD_CENTS --expect-bound 500000 --receipt-out receipt.json
+uvx redeal wait "$DEAL_ID" --token "$INVITE_TOKEN" --json &gt; cert.json
+uvx redeal verify cert.json --pubkey "$PUBKEY"</code></pre>
+</section>
+
+<section>
+<h2>For humans</h2>
+<p>Open the private invite link (<code>/d/DEAL_ID#...</code>) sent by the deal creator to seal and reveal in your browser, or open <a href="/c/"><code>/c/</code></a> to verify any certificate locally using WebAssembly-free JS ML-DSA-65.</p>
+</section>
+
+<section>
+<h2>Mechanisms &amp; guarantees</h2>
+<ul>
+<li><strong><code>auction.v1</code></strong> — First-price sealed-bid <code>reverse</code> or <code>forward</code> auction with optional bound and partial-quorum support.</li>
+<li><strong><code>settle.v1</code></strong> — Bilateral overlap settlement between <code>buyer</code> and <code>seller</code> bounds (midpoint or <code>no_deal</code>).</li>
+<li><strong><code>flip.v1</code></strong> — Commit-reveal multi-party selection via unbiased Fisher-Yates sampling over combined nonces.</li>
+</ul>
+<p class="muted">Zero-disk reveal retention (plaintext openings live only in zeroized process memory), exact integer arithmetic with zero AI in resolution, and FIPS 204 ML-DSA-65 signatures paired with TLS 1.3 X25519MLKEM768.</p>
+</section>
+
+<footer class="muted">
+<p>Open source (MIT) · <a href="mailto:hello@redeal.dev">hello@redeal.dev</a></p>
+</footer>
+</main>
+</body>
+</html>

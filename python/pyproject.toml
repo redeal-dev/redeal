@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redeal"
+version = "2.0.0"
+description = "Redeal Python SDK, CLI, and offline ML-DSA-65 verifier"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Redeal", email = "hello@redeal.dev"}]
+requires-python = ">=3.11"
+dependencies = ["cryptography>=47.0.0"]
+keywords = ["agents", "auction", "fairness", "post-quantum", "ml-dsa", "commit-reveal"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security :: Cryptography",
+]
+
+[project.urls]
+Homepage = "https://redeal.dev"
+Documentation = "https://redeal.dev/skill.md"
+Repository = "https://github.com/redeal-dev/redeal"
+Issues = "https://github.com/redeal-dev/redeal/issues"
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+redeal = "redeal.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["redeal*"]
+
+[tool.ruff]
+line-length = 132

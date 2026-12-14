@@ -1,0 +1,2504 @@
+{
+ "cases": [
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "[[[],1,true],0,-9223372036854775808]",
+   "ok": true,
+   "jcs": "[[[],1,true],0,-9223372036854775808]"
+  },
+  {
+   "input": "\"＀\"",
+   "ok": true,
+   "jcs": "\"＀\""
+  },
+  {
+   "input": "18446744073709551615",
+   "ok": true,
+   "jcs": "18446744073709551615"
+  },
+  {
+   "input": "{bad}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "18446744073709551615",
+   "ok": true,
+   "jcs": "18446744073709551615"
+  },
+  {
+   "input": "  {\"a\":\"b\",\"c\":1,\"é\":null}\n",
+   "ok": true,
+   "jcs": "{\"a\":\"b\",\"c\":1,\"é\":null}"
+  },
+  {
+   "input": "  4611686018427387903\n",
+   "ok": true,
+   "jcs": "4611686018427387903"
+  },
+  {
+   "input": "-1",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[\"a\",18446744073709551615,null,0]",
+   "ok": true,
+   "jcs": "[\"a\",18446744073709551615,null,0]"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "\"x_y\"",
+   "ok": true,
+   "jcs": "\"x_y\""
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[null]",
+   "ok": true,
+   "jcs": "[null]"
+  },
+  {
+   "input": "  [[[[false,true,4611686018427387903],null],\"hello\"],\"\\\\\",-1,1]\n",
+   "ok": true,
+   "jcs": "[[[[false,true,4611686018427387903],null],\"hello\"],\"\\\\\",-1,1]"
+  },
+  {
+   "input": "  -9223372036854775808\n",
+   "ok": true,
+   "jcs": "-9223372036854775808"
+  },
+  {
+   "input": "99999999999999999999",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "454779",
+   "ok": true,
+   "jcs": "454779"
+  },
+  {
+   "input": "0",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "18446744073709551615",
+   "ok": true,
+   "jcs": "18446744073709551615"
+  },
+  {
+   "input": "1e3",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  \"q\\\"z\"\n",
+   "ok": true,
+   "jcs": "\"q\\\"z\""
+  },
+  {
+   "input": "  \"x_y\"\n",
+   "ok": true,
+   "jcs": "\"x_y\""
+  },
+  {
+   "input": "18446744073709551615",
+   "ok": true,
+   "jcs": "18446744073709551615"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "{\"a\":1,\"a\":2}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  891342\n",
+   "ok": true,
+   "jcs": "891342"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "1.5",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "  \"vendor\"\n",
+   "ok": true,
+   "jcs": "\"vendor\""
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "+7",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "[[[],true,false],{\"b\":null,\"é\":0},[1,false,[\"vendor\",-317534]],18446744073709551615]",
+   "ok": true,
+   "jcs": "[[[],true,false],{\"b\":null,\"é\":0},[1,false,[\"vendor\",-317534]],18446744073709551615]"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"b\"",
+   "ok": true,
+   "jcs": "\"b\""
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "1",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "1.5",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  \"tab\\t\"\n",
+   "ok": true,
+   "jcs": "\"tab\\t\""
+  },
+  {
+   "input": "  []\n",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "0",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "99999999999999999999",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "\"hello\"",
+   "ok": true,
+   "jcs": "\"hello\""
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "  []\n",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "{\"a\":1,\"a\":2}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "4611686018427387903",
+   "ok": true,
+   "jcs": "4611686018427387903"
+  },
+  {
+   "input": "  1\n",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "[1,",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[true]",
+   "ok": true,
+   "jcs": "[true]"
+  },
+  {
+   "input": "  \"tab\\t\"\n",
+   "ok": true,
+   "jcs": "\"tab\\t\""
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  [null,-1]\n",
+   "ok": true,
+   "jcs": "[null,-1]"
+  },
+  {
+   "input": "\"x_y\"",
+   "ok": true,
+   "jcs": "\"x_y\""
+  },
+  {
+   "input": "{\"key\":false}",
+   "ok": true,
+   "jcs": "{\"key\":false}"
+  },
+  {
+   "input": "{\"a\":{},\"c\":-1,\"é\":\"é\"}",
+   "ok": true,
+   "jcs": "{\"a\":{},\"c\":-1,\"é\":\"é\"}"
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[0,-1,-1]",
+   "ok": true,
+   "jcs": "[0,-1,-1]"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "01",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  [\"é\"]\n",
+   "ok": true,
+   "jcs": "[\"é\"]"
+  },
+  {
+   "input": "  [\"\",{}]\n",
+   "ok": true,
+   "jcs": "[\"\",{}]"
+  },
+  {
+   "input": "{\"a\":\"\\\\\",\"b\":[{\"b\":{}},\"＀\",null],\"key\":\"hello\"}",
+   "ok": true,
+   "jcs": "{\"a\":\"\\\\\",\"b\":[{\"b\":{}},\"＀\",null],\"key\":\"hello\"}"
+  },
+  {
+   "input": "01",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "\"tab\\t\"",
+   "ok": true,
+   "jcs": "\"tab\\t\""
+  },
+  {
+   "input": "  0\n",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "18446744073709551615",
+   "ok": true,
+   "jcs": "18446744073709551615"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "1e3",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "[[null,[\"\"],\"q\\\"z\",[-1]],-9223372036854775808,[[916696,false,\"tab\\t\",{\"a\":\"vendor\",\"c\":null,\"key\":null}]]]",
+   "ok": true,
+   "jcs": "[[null,[\"\"],\"q\\\"z\",[-1]],-9223372036854775808,[[916696,false,\"tab\\t\",{\"a\":\"vendor\",\"c\":null,\"key\":null}]]]"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "  -141648\n",
+   "ok": true,
+   "jcs": "-141648"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "99999999999999999999",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "  {}\n",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "\"＀\"",
+   "ok": true,
+   "jcs": "\"＀\""
+  },
+  {
+   "input": "682282",
+   "ok": true,
+   "jcs": "682282"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "1.5",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "{\"c\":false,\"é\":{}}",
+   "ok": true,
+   "jcs": "{\"c\":false,\"é\":{}}"
+  },
+  {
+   "input": "0",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "\"＀\"",
+   "ok": true,
+   "jcs": "\"＀\""
+  },
+  {
+   "input": "-1",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "{bad}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "[false,-1,null,null]",
+   "ok": true,
+   "jcs": "[false,-1,null,null]"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "[\"\",[],false]",
+   "ok": true,
+   "jcs": "[\"\",[],false]"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "4611686018427387903",
+   "ok": true,
+   "jcs": "4611686018427387903"
+  },
+  {
+   "input": "+7",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "{\"a\":[true,null,false],\"c\":{\"a\":4611686018427387903,\"c\":{\"a\":[\"b\",18446744073709551615,null],\"key\":{},\"é\":{\"key\":4611686018427387903,\"é\":null}}}}",
+   "ok": true,
+   "jcs": "{\"a\":[true,null,false],\"c\":{\"a\":4611686018427387903,\"c\":{\"a\":[\"b\",18446744073709551615,null],\"key\":{},\"é\":{\"key\":4611686018427387903,\"é\":null}}}}"
+  },
+  {
+   "input": "1",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "\"tab\\t\"",
+   "ok": true,
+   "jcs": "\"tab\\t\""
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[1,",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "4611686018427387903",
+   "ok": true,
+   "jcs": "4611686018427387903"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "{\"a\":1,\"a\":2}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "1e3",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "[-1,[null,false],{\"c\":\"＀\",\"key\":{\"é\":{\"b\":\"q\\\"z\",\"c\":\"\\\\\"}},\"é\":[null,\"é\",\"x_y\",-1]},[[null]]]",
+   "ok": true,
+   "jcs": "[-1,[null,false],{\"c\":\"＀\",\"key\":{\"é\":{\"b\":\"q\\\"z\",\"c\":\"\\\\\"}},\"é\":[null,\"é\",\"x_y\",-1]},[[null]]]"
+  },
+  {
+   "input": "  \"hello\"\n",
+   "ok": true,
+   "jcs": "\"hello\""
+  },
+  {
+   "input": "{\"a\":-811383,\"c\":\"b\",\"é\":4611686018427387903}",
+   "ok": true,
+   "jcs": "{\"a\":-811383,\"c\":\"b\",\"é\":4611686018427387903}"
+  },
+  {
+   "input": "[{\"a\":\"\",\"é\":-9223372036854775808},\"vendor\",\"hello\",\"vendor\"]",
+   "ok": true,
+   "jcs": "[{\"a\":\"\",\"é\":-9223372036854775808},\"vendor\",\"hello\",\"vendor\"]"
+  },
+  {
+   "input": "{\"a\":1,\"a\":2}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[0,\"tab\\t\"]",
+   "ok": true,
+   "jcs": "[0,\"tab\\t\"]"
+  },
+  {
+   "input": "\"\\\\\"",
+   "ok": true,
+   "jcs": "\"\\\\\""
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  0\n",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "-765866",
+   "ok": true,
+   "jcs": "-765866"
+  },
+  {
+   "input": "[false,\"＀\",null,{\"a\":[null,null],\"b\":{\"a\":{\"b\":null},\"b\":true,\"key\":\"a\"},\"é\":-9223372036854775808}]",
+   "ok": true,
+   "jcs": "[false,\"＀\",null,{\"a\":[null,null],\"b\":{\"a\":{\"b\":null},\"b\":true,\"key\":\"a\"},\"é\":-9223372036854775808}]"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "99999999999999999999",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "[\"hello\",null]",
+   "ok": true,
+   "jcs": "[\"hello\",null]"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"q\\\"z\"",
+   "ok": true,
+   "jcs": "\"q\\\"z\""
+  },
+  {
+   "input": "  1\n",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "[}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  \"x_y\"\n",
+   "ok": true,
+   "jcs": "\"x_y\""
+  },
+  {
+   "input": "1e3",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[{\"a\":\"hello\"},4611686018427387903,null]",
+   "ok": true,
+   "jcs": "[{\"a\":\"hello\"},4611686018427387903,null]"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "+7",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"x_y\"",
+   "ok": true,
+   "jcs": "\"x_y\""
+  },
+  {
+   "input": "\"q\\\"z\"",
+   "ok": true,
+   "jcs": "\"q\\\"z\""
+  },
+  {
+   "input": "\"b\"",
+   "ok": true,
+   "jcs": "\"b\""
+  },
+  {
+   "input": "1.5",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  \"tab\\t\"\n",
+   "ok": true,
+   "jcs": "\"tab\\t\""
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "  -1\n",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "[{\"c\":0,\"key\":false},false]",
+   "ok": true,
+   "jcs": "[{\"c\":0,\"key\":false},false]"
+  },
+  {
+   "input": "99999999999999999999",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"tab\\t\"",
+   "ok": true,
+   "jcs": "\"tab\\t\""
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "[}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "1",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "  0\n",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "  {}\n",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "  {\"a\":null,\"c\":0,\"key\":null}\n",
+   "ok": true,
+   "jcs": "{\"a\":null,\"c\":0,\"key\":null}"
+  },
+  {
+   "input": "1e3",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "[true,null,[\"＀\",true],null]",
+   "ok": true,
+   "jcs": "[true,null,[\"＀\",true],null]"
+  },
+  {
+   "input": "  {}\n",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "1e3",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "{\"a\":[],\"c\":{}}",
+   "ok": true,
+   "jcs": "{\"a\":[],\"c\":{}}"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"hello\"",
+   "ok": true,
+   "jcs": "\"hello\""
+  },
+  {
+   "input": "-1",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "1e3",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "  [true]\n",
+   "ok": true,
+   "jcs": "[true]"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "  []\n",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "  0\n",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[[{},true]]",
+   "ok": true,
+   "jcs": "[[{},true]]"
+  },
+  {
+   "input": "4611686018427387903",
+   "ok": true,
+   "jcs": "4611686018427387903"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "-9223372036854775808",
+   "ok": true,
+   "jcs": "-9223372036854775808"
+  },
+  {
+   "input": "4611686018427387903",
+   "ok": true,
+   "jcs": "4611686018427387903"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[true,[-9223372036854775808,[null],\"a\"],false]",
+   "ok": true,
+   "jcs": "[true,[-9223372036854775808,[null],\"a\"],false]"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[1,",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  \"\"\n",
+   "ok": true,
+   "jcs": "\"\""
+  },
+  {
+   "input": "  [\"tab\\t\",{},{\"a\":null,\"b\":{\"c\":{\"a\":290257,\"é\":\"a\"},\"key\":null},\"key\":false},-1]\n",
+   "ok": true,
+   "jcs": "[\"tab\\t\",{},{\"a\":null,\"b\":{\"c\":{\"a\":290257,\"é\":\"a\"},\"key\":null},\"key\":false},-1]"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "01",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  [{\"c\":false},[],-170815]\n",
+   "ok": true,
+   "jcs": "[{\"c\":false},[],-170815]"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[[0,1,false],\"vendor\",\"tab\\t\"]",
+   "ok": true,
+   "jcs": "[[0,1,false],\"vendor\",\"tab\\t\"]"
+  },
+  {
+   "input": "  [null,false]\n",
+   "ok": true,
+   "jcs": "[null,false]"
+  },
+  {
+   "input": "[517403,{\"a\":\"\",\"b\":{\"a\":-9223372036854775808,\"c\":-9223372036854775808,\"é\":{\"a\":null,\"b\":\"q\\\"z\"}},\"é\":{\"a\":-761324,\"é\":null}},[]]",
+   "ok": true,
+   "jcs": "[517403,{\"a\":\"\",\"b\":{\"a\":-9223372036854775808,\"c\":-9223372036854775808,\"é\":{\"a\":null,\"b\":\"q\\\"z\"}},\"é\":{\"a\":-761324,\"é\":null}},[]]"
+  },
+  {
+   "input": "  {\"b\":[18446744073709551615],\"key\":null}\n",
+   "ok": true,
+   "jcs": "{\"b\":[18446744073709551615],\"key\":null}"
+  },
+  {
+   "input": "01",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "[null,null,[],{\"a\":false,\"b\":\"\\\\\",\"é\":true}]",
+   "ok": true,
+   "jcs": "[null,null,[],{\"a\":false,\"b\":\"\\\\\",\"é\":true}]"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "\"q\\\"z\"",
+   "ok": true,
+   "jcs": "\"q\\\"z\""
+  },
+  {
+   "input": "[-9223372036854775808,{\"b\":null},4611686018427387903]",
+   "ok": true,
+   "jcs": "[-9223372036854775808,{\"b\":null},4611686018427387903]"
+  },
+  {
+   "input": "[}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  \"tab\\t\"\n",
+   "ok": true,
+   "jcs": "\"tab\\t\""
+  },
+  {
+   "input": "[{},null,{\"b\":\"＀\"},\"hello\"]",
+   "ok": true,
+   "jcs": "[{},null,{\"b\":\"＀\"},\"hello\"]"
+  },
+  {
+   "input": "  -1\n",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "[{\"key\":false}]",
+   "ok": true,
+   "jcs": "[{\"key\":false}]"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "\"q\\\"z\"",
+   "ok": true,
+   "jcs": "\"q\\\"z\""
+  },
+  {
+   "input": "  \"vendor\"\n",
+   "ok": true,
+   "jcs": "\"vendor\""
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "\"\\\\\"",
+   "ok": true,
+   "jcs": "\"\\\\\""
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  \"＀\"\n",
+   "ok": true,
+   "jcs": "\"＀\""
+  },
+  {
+   "input": "1.5",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  \"\"\n",
+   "ok": true,
+   "jcs": "\"\""
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "[[],null,{\"é\":[true]}]",
+   "ok": true,
+   "jcs": "[[],null,{\"é\":[true]}]"
+  },
+  {
+   "input": "{\"é\":null}",
+   "ok": true,
+   "jcs": "{\"é\":null}"
+  },
+  {
+   "input": "1e3",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "\"\"",
+   "ok": true,
+   "jcs": "\"\""
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  -9223372036854775808\n",
+   "ok": true,
+   "jcs": "-9223372036854775808"
+  },
+  {
+   "input": "  \"hello\"\n",
+   "ok": true,
+   "jcs": "\"hello\""
+  },
+  {
+   "input": "[true]",
+   "ok": true,
+   "jcs": "[true]"
+  },
+  {
+   "input": "{\"é\":0}",
+   "ok": true,
+   "jcs": "{\"é\":0}"
+  },
+  {
+   "input": "+7",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "1.5",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "1",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "\"é\"",
+   "ok": true,
+   "jcs": "\"é\""
+  },
+  {
+   "input": "  [4611686018427387903]\n",
+   "ok": true,
+   "jcs": "[4611686018427387903]"
+  },
+  {
+   "input": "{bad}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "\"q\\\"z\"",
+   "ok": true,
+   "jcs": "\"q\\\"z\""
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "0",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "{\"key\":false}",
+   "ok": true,
+   "jcs": "{\"key\":false}"
+  },
+  {
+   "input": "01",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "{\"é\":null}",
+   "ok": true,
+   "jcs": "{\"é\":null}"
+  },
+  {
+   "input": "-1",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "  {}\n",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "\"é\"",
+   "ok": true,
+   "jcs": "\"é\""
+  },
+  {
+   "input": "99999999999999999999",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "[null,\"vendor\"]",
+   "ok": true,
+   "jcs": "[null,\"vendor\"]"
+  },
+  {
+   "input": "[[false,\"a\"]]",
+   "ok": true,
+   "jcs": "[[false,\"a\"]]"
+  },
+  {
+   "input": "\"hello\"",
+   "ok": true,
+   "jcs": "\"hello\""
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "[true,1,\"a\"]",
+   "ok": true,
+   "jcs": "[true,1,\"a\"]"
+  },
+  {
+   "input": "\"a\"",
+   "ok": true,
+   "jcs": "\"a\""
+  },
+  {
+   "input": "-1",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  [1,\"a\",\"b\"]\n",
+   "ok": true,
+   "jcs": "[1,\"a\",\"b\"]"
+  },
+  {
+   "input": "[\"vendor\",-1,[[-1,\"vendor\",null],null,\"\\\\\"]]",
+   "ok": true,
+   "jcs": "[\"vendor\",-1,[[-1,\"vendor\",null],null,\"\\\\\"]]"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "01",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "[true,null,{\"a\":false,\"b\":true}]",
+   "ok": true,
+   "jcs": "[true,null,{\"a\":false,\"b\":true}]"
+  },
+  {
+   "input": "-1",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "\"q\\\"z\"",
+   "ok": true,
+   "jcs": "\"q\\\"z\""
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  \"vendor\"\n",
+   "ok": true,
+   "jcs": "\"vendor\""
+  },
+  {
+   "input": "  [{},\"hello\"]\n",
+   "ok": true,
+   "jcs": "[{},\"hello\"]"
+  },
+  {
+   "input": "696343",
+   "ok": true,
+   "jcs": "696343"
+  },
+  {
+   "input": "[1,",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "[false,null,\"é\",true]",
+   "ok": true,
+   "jcs": "[false,null,\"é\",true]"
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "4611686018427387903",
+   "ok": true,
+   "jcs": "4611686018427387903"
+  },
+  {
+   "input": "1",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "{\"a\":\"tab\\t\",\"c\":{\"c\":[0,[\"＀\",18446744073709551615,null]],\"key\":0,\"é\":744365},\"é\":{\"a\":[{\"a\":null,\"c\":null,\"é\":1}],\"c\":null}}",
+   "ok": true,
+   "jcs": "{\"a\":\"tab\\t\",\"c\":{\"c\":[0,[\"＀\",18446744073709551615,null]],\"key\":0,\"é\":744365},\"é\":{\"a\":[{\"a\":null,\"c\":null,\"é\":1}],\"c\":null}}"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "-1",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "18446744073709551615",
+   "ok": true,
+   "jcs": "18446744073709551615"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"＀\"",
+   "ok": true,
+   "jcs": "\"＀\""
+  },
+  {
+   "input": "99999999999999999999",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "  {}\n",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[1,",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  {\"c\":\"vendor\"}\n",
+   "ok": true,
+   "jcs": "{\"c\":\"vendor\"}"
+  },
+  {
+   "input": "  {}\n",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "  \"\"\n",
+   "ok": true,
+   "jcs": "\"\""
+  },
+  {
+   "input": "{\"b\":0,\"c\":false,\"é\":null}",
+   "ok": true,
+   "jcs": "{\"b\":0,\"c\":false,\"é\":null}"
+  },
+  {
+   "input": "[1,",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  586213\n",
+   "ok": true,
+   "jcs": "586213"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "{\"c\":[1],\"key\":18446744073709551615}",
+   "ok": true,
+   "jcs": "{\"c\":[1],\"key\":18446744073709551615}"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"＀\"",
+   "ok": true,
+   "jcs": "\"＀\""
+  },
+  {
+   "input": "  945532\n",
+   "ok": true,
+   "jcs": "945532"
+  },
+  {
+   "input": "[{\"a\":[\"é\",[-9223372036854775808,null,null]]},false]",
+   "ok": true,
+   "jcs": "[{\"a\":[\"é\",[-9223372036854775808,null,null]]},false]"
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "{\"key\":[]}",
+   "ok": true,
+   "jcs": "{\"key\":[]}"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  {\"a\":\"x_y\"}\n",
+   "ok": true,
+   "jcs": "{\"a\":\"x_y\"}"
+  },
+  {
+   "input": "{\"c\":[null]}",
+   "ok": true,
+   "jcs": "{\"c\":[null]}"
+  },
+  {
+   "input": "{bad}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  18446744073709551615\n",
+   "ok": true,
+   "jcs": "18446744073709551615"
+  },
+  {
+   "input": "  [\"hello\"]\n",
+   "ok": true,
+   "jcs": "[\"hello\"]"
+  },
+  {
+   "input": "\"vendor\"",
+   "ok": true,
+   "jcs": "\"vendor\""
+  },
+  {
+   "input": "\"vendor\"",
+   "ok": true,
+   "jcs": "\"vendor\""
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  {\"a\":true,\"b\":null,\"é\":true}\n",
+   "ok": true,
+   "jcs": "{\"a\":true,\"b\":null,\"é\":true}"
+  },
+  {
+   "input": "4611686018427387903",
+   "ok": true,
+   "jcs": "4611686018427387903"
+  },
+  {
+   "input": "  \"q\\\"z\"\n",
+   "ok": true,
+   "jcs": "\"q\\\"z\""
+  },
+  {
+   "input": "{}",
+   "ok": true,
+   "jcs": "{}"
+  },
+  {
+   "input": "[}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "-9223372036854775808",
+   "ok": true,
+   "jcs": "-9223372036854775808"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  \"a\"\n",
+   "ok": true,
+   "jcs": "\"a\""
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  []\n",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "{\"b\":-9223372036854775808,\"é\":null}",
+   "ok": true,
+   "jcs": "{\"b\":-9223372036854775808,\"é\":null}"
+  },
+  {
+   "input": "\"a\"",
+   "ok": true,
+   "jcs": "\"a\""
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[false,{\"c\":null},null,null]",
+   "ok": true,
+   "jcs": "[false,{\"c\":null},null,null]"
+  },
+  {
+   "input": "\"\\\\\"",
+   "ok": true,
+   "jcs": "\"\\\\\""
+  },
+  {
+   "input": "{\"a\":[{\"é\":false},1,null],\"c\":null,\"key\":false}",
+   "ok": true,
+   "jcs": "{\"a\":[{\"é\":false},1,null],\"c\":null,\"key\":false}"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "+7",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  \"＀\"\n",
+   "ok": true,
+   "jcs": "\"＀\""
+  },
+  {
+   "input": "  [\"tab\\t\",\"q\\\"z\"]\n",
+   "ok": true,
+   "jcs": "[\"tab\\t\",\"q\\\"z\"]"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "1",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "  \"＀\"\n",
+   "ok": true,
+   "jcs": "\"＀\""
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "99999999999999999999",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  []\n",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "{\"a\":{\"key\":18446744073709551615},\"b\":\"＀\",\"key\":null}",
+   "ok": true,
+   "jcs": "{\"a\":{\"key\":18446744073709551615},\"b\":\"＀\",\"key\":null}"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "99999999999999999999",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "18446744073709551615",
+   "ok": true,
+   "jcs": "18446744073709551615"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "[\"\",null,null]",
+   "ok": true,
+   "jcs": "[\"\",null,null]"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "{bad}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[null,-9223372036854775808,true]",
+   "ok": true,
+   "jcs": "[null,-9223372036854775808,true]"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "  \"＀\"\n",
+   "ok": true,
+   "jcs": "\"＀\""
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[1,",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[[{\"a\":18446744073709551615,\"b\":-9223372036854775808}],[],[true,\"\\\\\",null,{\"c\":[\"tab\\t\",-9223372036854775808],\"é\":true}],false]",
+   "ok": true,
+   "jcs": "[[{\"a\":18446744073709551615,\"b\":-9223372036854775808}],[],[true,\"\\\\\",null,{\"c\":[\"tab\\t\",-9223372036854775808],\"é\":true}],false]"
+  },
+  {
+   "input": "  \"a\"\n",
+   "ok": true,
+   "jcs": "\"a\""
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[1,",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  \"hello\"\n",
+   "ok": true,
+   "jcs": "\"hello\""
+  },
+  {
+   "input": "4611686018427387903",
+   "ok": true,
+   "jcs": "4611686018427387903"
+  },
+  {
+   "input": "\"hello\"",
+   "ok": true,
+   "jcs": "\"hello\""
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "\"hello\"",
+   "ok": true,
+   "jcs": "\"hello\""
+  },
+  {
+   "input": "  4611686018427387903\n",
+   "ok": true,
+   "jcs": "4611686018427387903"
+  },
+  {
+   "input": "\"vendor\"",
+   "ok": true,
+   "jcs": "\"vendor\""
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "\"b\"",
+   "ok": true,
+   "jcs": "\"b\""
+  },
+  {
+   "input": "[\"x_y\",283842,\"hello\"]",
+   "ok": true,
+   "jcs": "[\"x_y\",283842,\"hello\"]"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "[-9223372036854775808,false]",
+   "ok": true,
+   "jcs": "[-9223372036854775808,false]"
+  },
+  {
+   "input": "[}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"q\\\"z\"",
+   "ok": true,
+   "jcs": "\"q\\\"z\""
+  },
+  {
+   "input": "-1",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "1",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "01",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  1\n",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "  \"a\"\n",
+   "ok": true,
+   "jcs": "\"a\""
+  },
+  {
+   "input": "  0\n",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  [false,true,\"\\\\\"]\n",
+   "ok": true,
+   "jcs": "[false,true,\"\\\\\"]"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "+7",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "{\"é\":{\"b\":true,\"c\":false}}",
+   "ok": true,
+   "jcs": "{\"é\":{\"b\":true,\"c\":false}}"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "{\"b\":{}}",
+   "ok": true,
+   "jcs": "{\"b\":{}}"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "tru",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "[\"tab\\t\"]",
+   "ok": true,
+   "jcs": "[\"tab\\t\"]"
+  },
+  {
+   "input": "1.5",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  1\n",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "-9223372036854775808",
+   "ok": true,
+   "jcs": "-9223372036854775808"
+  },
+  {
+   "input": "[false,0,[{\"b\":{\"a\":true,\"key\":\"x_y\"},\"c\":false,\"key\":true}]]",
+   "ok": true,
+   "jcs": "[false,0,[{\"b\":{\"a\":true,\"key\":\"x_y\"},\"c\":false,\"key\":true}]]"
+  },
+  {
+   "input": "1.5",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[]",
+   "ok": true,
+   "jcs": "[]"
+  },
+  {
+   "input": "  -1\n",
+   "ok": true,
+   "jcs": "-1"
+  },
+  {
+   "input": "  {\"a\":[],\"c\":\"x_y\",\"key\":false}\n",
+   "ok": true,
+   "jcs": "{\"a\":[],\"c\":\"x_y\",\"key\":false}"
+  },
+  {
+   "input": "1e3",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "[\"hello\"]",
+   "ok": true,
+   "jcs": "[\"hello\"]"
+  },
+  {
+   "input": "{\"b\":null}",
+   "ok": true,
+   "jcs": "{\"b\":null}"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "1",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "[1,\"x_y\",true]",
+   "ok": true,
+   "jcs": "[1,\"x_y\",true]"
+  },
+  {
+   "input": "{\"key\":18446744073709551615}",
+   "ok": true,
+   "jcs": "{\"key\":18446744073709551615}"
+  },
+  {
+   "input": "0",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "  18446744073709551615\n",
+   "ok": true,
+   "jcs": "18446744073709551615"
+  },
+  {
+   "input": "\"\\uD800\"",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  false\n",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "416472",
+   "ok": true,
+   "jcs": "416472"
+  },
+  {
+   "input": "99999999999999999999",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "  true\n",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "  null\n",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "[}",
+   "ok": false,
+   "error": "INVALID_JSON"
+  },
+  {
+   "input": "  0\n",
+   "ok": true,
+   "jcs": "0"
+  },
+  {
+   "input": "null",
+   "ok": true,
+   "jcs": "null"
+  },
+  {
+   "input": "\"\\\\\"",
+   "ok": true,
+   "jcs": "\"\\\\\""
+  },
+  {
+   "input": "\"a\"",
+   "ok": true,
+   "jcs": "\"a\""
+  },
+  {
+   "input": "1.5",
+   "ok": false,
+   "error": "NON_INTEGER_NUMBER"
+  },
+  {
+   "input": "1",
+   "ok": true,
+   "jcs": "1"
+  },
+  {
+   "input": "true",
+   "ok": true,
+   "jcs": "true"
+  },
+  {
+   "input": "false",
+   "ok": true,
+   "jcs": "false"
+  },
+  {
+   "input": "  {\"é\":\"q\\\"z\"}\n",
+   "ok": true,
+   "jcs": "{\"é\":\"q\\\"z\"}"
+  },
+  {
+   "input": "",
+   "ok": false,
+   "error": "INVALID_JSON"
+  }
+ ]
+}

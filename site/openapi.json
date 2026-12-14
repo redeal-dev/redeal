@@ -1,0 +1,872 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Redeal v2 API",
+    "version": "2.0.0",
+    "description": "Sealed clearinghouse: create deals, commit, reveal, and fetch signed certificates."
+  },
+  "servers": [
+    {
+      "url": "https://redeal.dev"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/deals": {
+      "post": {
+        "summary": "Create a deal",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DealCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Deal created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DealResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/deals/{deal_id}": {
+      "get": {
+        "summary": "Inspect a deal (runs tick_check)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DealId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deal view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DealView"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/deals/{deal_id}/cancel": {
+      "post": {
+        "summary": "Cancel an OPEN deal (creator only)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DealId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled or already cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelAck"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/deals/{deal_id}/commit": {
+      "post": {
+        "summary": "Submit a commitment (invite token)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DealId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Commitment recorded or idempotent replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/SignerUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/deals/{deal_id}/reveal": {
+      "post": {
+        "summary": "Reveal a sealed input with its salt (invite token)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DealId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevealRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reveal recorded or deal certified",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/SignerUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/certificates/{cert_id}": {
+      "get": {
+        "summary": "Fetch a signed certificate by ID",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CertId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Signed v2 certificate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Cert"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/status": {
+      "get": {
+        "summary": "Server status and signing pubkeys",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Creator or invite token for the deal."
+      }
+    },
+    "parameters": {
+      "DealId": {
+        "name": "deal_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^d_[0-9a-f]{64}$"
+        }
+      },
+      "CertId": {
+        "name": "cert_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^c_[0-9a-f]{64}$"
+        }
+      }
+    },
+    "schemas": {
+      "PartyCreate": {
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "buyer",
+              "seller"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DealCreate": {
+        "type": "object",
+        "required": [
+          "mechanism",
+          "parties",
+          "params",
+          "commit_ttl_s",
+          "reveal_ttl_s"
+        ],
+        "properties": {
+          "mechanism": {
+            "type": "string",
+            "enum": [
+              "auction.v1",
+              "settle.v1",
+              "flip.v1"
+            ]
+          },
+          "parties": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/PartyCreate"
+            }
+          },
+          "params": {
+            "type": "object"
+          },
+          "commit_ttl_s": {
+            "type": "integer",
+            "minimum": 10,
+            "description": "Minimum 10s; commit_ttl_s + reveal_ttl_s <= 7776000 (90 days)."
+          },
+          "reveal_ttl_s": {
+            "type": "integer",
+            "minimum": 30,
+            "description": "Minimum 30s; commit_ttl_s + reveal_ttl_s <= 7776000 (90 days)."
+          },
+          "terms_hash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "external_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "PartyCreated": {
+        "type": "object",
+        "required": [
+          "index",
+          "label",
+          "invite_token"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "label": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "buyer",
+              "seller"
+            ]
+          },
+          "invite_token": {
+            "type": "string",
+            "pattern": "^it_[0-9a-f]{64}$"
+          }
+        }
+      },
+      "DealResponse": {
+        "type": "object",
+        "required": [
+          "deal_id",
+          "state",
+          "server_now",
+          "creator_token",
+          "commit_deadline",
+          "reveal_deadline",
+          "parties"
+        ],
+        "properties": {
+          "deal_id": {
+            "type": "string",
+            "pattern": "^d_[0-9a-f]{64}$"
+          },
+          "state": {
+            "type": "string"
+          },
+          "server_now": {
+            "type": "integer"
+          },
+          "creator_token": {
+            "type": "string",
+            "pattern": "^ct_[0-9a-f]{64}$"
+          },
+          "commit_deadline": {
+            "type": "integer"
+          },
+          "reveal_deadline": {
+            "type": "integer"
+          },
+          "parties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartyCreated"
+            }
+          }
+        }
+      },
+      "PartyView": {
+        "type": "object",
+        "required": [
+          "index",
+          "label",
+          "committed",
+          "did_not_bid",
+          "revealed"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "label": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "buyer",
+              "seller"
+            ]
+          },
+          "committed": {
+            "type": "boolean"
+          },
+          "did_not_bid": {
+            "type": "boolean"
+          },
+          "revealed": {
+            "type": "boolean"
+          },
+          "commitment": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      },
+      "DealView": {
+        "type": "object",
+        "required": [
+          "deal_id",
+          "mechanism",
+          "params",
+          "state",
+          "server_now",
+          "commit_deadline",
+          "reveal_deadline",
+          "parties"
+        ],
+        "properties": {
+          "deal_id": {
+            "type": "string",
+            "pattern": "^d_[0-9a-f]{64}$"
+          },
+          "mechanism": {
+            "type": "string",
+            "enum": [
+              "auction.v1",
+              "settle.v1",
+              "flip.v1"
+            ]
+          },
+          "params": {
+            "type": "object"
+          },
+          "terms_hash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "external_ref": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "COMMITTING",
+              "REVEALING",
+              "CERTIFIED",
+              "VOID",
+              "EXPIRED",
+              "CANCELLED"
+            ]
+          },
+          "server_now": {
+            "type": "integer"
+          },
+          "commit_deadline": {
+            "type": "integer"
+          },
+          "reveal_deadline": {
+            "type": "integer"
+          },
+          "commits_closed_at": {
+            "type": "integer"
+          },
+          "next_deadline": {
+            "type": "integer"
+          },
+          "your_party_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cert_id": {
+            "type": "string",
+            "pattern": "^c_[0-9a-f]{64}$"
+          },
+          "parties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartyView"
+            }
+          }
+        }
+      },
+      "CommitRequest": {
+        "type": "object",
+        "required": [
+          "commitment"
+        ],
+        "properties": {
+          "commitment": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RevealRequest": {
+        "type": "object",
+        "required": [
+          "input",
+          "salt"
+        ],
+        "properties": {
+          "input": {
+            "type": "object"
+          },
+          "salt": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{2}){16,64}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CancelAck": {
+        "type": "object",
+        "required": [
+          "deal_id",
+          "state"
+        ],
+        "properties": {
+          "deal_id": {
+            "type": "string",
+            "pattern": "^d_[0-9a-f]{64}$"
+          },
+          "state": {
+            "type": "string"
+          }
+        }
+      },
+      "Ack": {
+        "type": "object",
+        "required": [
+          "deal_id",
+          "state"
+        ],
+        "properties": {
+          "deal_id": {
+            "type": "string",
+            "pattern": "^d_[0-9a-f]{64}$"
+          },
+          "state": {
+            "type": "string"
+          },
+          "cert_id": {
+            "type": "string",
+            "pattern": "^c_[0-9a-f]{64}$"
+          },
+          "next_deadline": {
+            "type": "integer"
+          }
+        }
+      },
+      "Cert": {
+        "type": "object",
+        "description": "Signed v2 certificate (cert_version \"2\"); free-form object verified offline via JCS + ML-DSA-65.",
+        "additionalProperties": true
+      },
+      "LegacyPubkey": {
+        "type": "object",
+        "required": [
+          "pubkey"
+        ],
+        "properties": {
+          "pubkey": {
+            "type": "string",
+            "pattern": "^mldsa65:[0-9a-f]{3904}$"
+          },
+          "retired_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "Status": {
+        "type": "object",
+        "required": [
+          "version",
+          "now_utc",
+          "current_pubkey",
+          "legacy_pubkeys"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "now_utc": {
+            "type": "integer"
+          },
+          "current_pubkey": {
+            "type": "string",
+            "pattern": "^mldsa65:[0-9a-f]{3904}$"
+          },
+          "legacy_pubkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LegacyPubkey"
+            }
+          }
+        }
+      },
+      "ApiError": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "INVALID_JSON",
+              "NON_INTEGER_NUMBER",
+              "INVALID_PARAMS",
+              "DUPLICATE_LABEL",
+              "ROLE_NOT_ALLOWED",
+              "INVALID_COMMITMENT",
+              "INVALID_SALT",
+              "INVALID_INPUT",
+              "COMMITMENT_MISMATCH",
+              "UNAUTHORIZED",
+              "FORBIDDEN",
+              "CERT_NOT_FOUND",
+              "INVALID_STATE",
+              "ALREADY_COMMITTED",
+              "DEAL_EXPIRED",
+              "DEAL_VOID",
+              "PAYLOAD_TOO_LARGE",
+              "UNSUPPORTED_MEDIA_TYPE",
+              "RATE_LIMITED",
+              "INTERNAL_ERROR",
+              "SIGNER_UNAVAILABLE"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Invalid JSON, params, commitment, salt, or input",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing or unknown token, or unknown deal",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Valid token for the wrong role",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Certificate not found",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Invalid state for this operation",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "Request body too large",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "Content-Type must be application/json",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "Rate limited; honor Retry-After",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Internal error",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "SignerUnavailable": {
+        "description": "Signer unavailable; retry later",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,288 @@
+{
+ "cases": [
+  {
+   "name": "reverse_awarded",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "direction": "reverse",
+    "unit": "USD_CENTS",
+    "bound": 500000,
+    "min_commits": 2
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "vendor_a",
+     "commitment": "sha256:fb2f60e66afd704e0b5e4c1d00054327fd070ac005b0d8e5ebdfa834e02d05d5"
+    },
+    {
+     "index": 1,
+     "label": "vendor_b",
+     "commitment": "sha256:50a20f02d6e6d24848b34528150c4074fc1ebc8dd092ac831670aea04b2cc408"
+    },
+    {
+     "index": 2,
+     "label": "vendor_c",
+     "commitment": "sha256:659d29de5f414f93ead1bc85989776a0c94ae858a37f7d573c5e4a11b7c2f1ef"
+    }
+   ],
+   "inputs": [
+    {
+     "bid": 420000
+    },
+    {
+     "bid": 380000
+    },
+    {
+     "bid": 450000
+    }
+   ],
+   "result": {
+    "method": "sealed_auction",
+    "direction": "reverse",
+    "outcome": "awarded",
+    "winner": "vendor_b",
+    "winner_index": 1,
+    "price": 380000,
+    "unit": "USD_CENTS",
+    "min_commits": 2,
+    "bid_count": 3,
+    "qualifying_count": 3,
+    "bound": 500000
+   },
+   "properties": [
+    "sealed_bidding"
+   ]
+  },
+  {
+   "name": "forward_awarded",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "direction": "forward",
+    "unit": "USD",
+    "min_commits": 2
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "a",
+     "commitment": "sha256:89296160e0bb1eb16f877637e71b5711f737ad7e8a01eaae9c4de53eff2fd615"
+    },
+    {
+     "index": 1,
+     "label": "b",
+     "commitment": "sha256:1781f65dacfc111daebfccf2739d152e7d96e7dcdef22cd518f970d27f554b86"
+    }
+   ],
+   "inputs": [
+    {
+     "bid": 100
+    },
+    {
+     "bid": 250
+    }
+   ],
+   "result": {
+    "method": "sealed_auction",
+    "direction": "forward",
+    "outcome": "awarded",
+    "winner": "b",
+    "winner_index": 1,
+    "price": 250,
+    "unit": "USD",
+    "min_commits": 2,
+    "bid_count": 2,
+    "qualifying_count": 2
+   },
+   "properties": [
+    "sealed_bidding"
+   ]
+  },
+  {
+   "name": "no_award_bound",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "direction": "reverse",
+    "unit": "USD_CENTS",
+    "bound": 100,
+    "min_commits": 2
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "a",
+     "commitment": "sha256:a101558344d1a54c806856bb5d79610aa924e3bde641c11f2e36a420ee601721"
+    },
+    {
+     "index": 1,
+     "label": "b",
+     "commitment": "sha256:32b7374397e6889050d42b40e4ae0a6c320323f1fd3b2fd98fb4211da0f25a6b"
+    }
+   ],
+   "inputs": [
+    {
+     "bid": 200
+    },
+    {
+     "bid": 300
+    }
+   ],
+   "result": {
+    "method": "sealed_auction",
+    "direction": "reverse",
+    "outcome": "no_award",
+    "winner": null,
+    "winner_index": null,
+    "price": null,
+    "unit": "USD_CENTS",
+    "min_commits": 2,
+    "bid_count": 2,
+    "qualifying_count": 0,
+    "bound": 100
+   },
+   "properties": [
+    "sealed_bidding"
+   ]
+  },
+  {
+   "name": "tie_break",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "direction": "reverse",
+    "unit": "USD",
+    "min_commits": 2
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "a",
+     "commitment": "sha256:89296160e0bb1eb16f877637e71b5711f737ad7e8a01eaae9c4de53eff2fd615"
+    },
+    {
+     "index": 1,
+     "label": "b",
+     "commitment": "sha256:89296160e0bb1eb16f877637e71b5711f737ad7e8a01eaae9c4de53eff2fd615"
+    },
+    {
+     "index": 2,
+     "label": "c",
+     "commitment": "sha256:eb8034a937acc944b3f79858e5a062b2ee756a1a7e5d1d4b9372a58e8802ca02"
+    }
+   ],
+   "inputs": [
+    {
+     "bid": 100
+    },
+    {
+     "bid": 100
+    },
+    {
+     "bid": 150
+    }
+   ],
+   "result": {
+    "method": "sealed_auction",
+    "direction": "reverse",
+    "outcome": "awarded",
+    "winner": "a",
+    "winner_index": 0,
+    "price": 100,
+    "unit": "USD",
+    "min_commits": 2,
+    "bid_count": 3,
+    "qualifying_count": 3
+   },
+   "properties": [
+    "sealed_bidding"
+   ]
+  },
+  {
+   "name": "max_bid",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "direction": "forward",
+    "unit": "USD_CENTS",
+    "min_commits": 2
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "a",
+     "commitment": "sha256:fbb6ae53abf5a772607bd160db4447624fe266e785a1b271831a4f2f72626c7a"
+    },
+    {
+     "index": 1,
+     "label": "b",
+     "commitment": "sha256:1aca162b96e4beaea77833066342607e88c93839c06d184a69f6fc2c38419fd7"
+    }
+   ],
+   "inputs": [
+    {
+     "bid": 4611686018427387903
+    },
+    {
+     "bid": 5
+    }
+   ],
+   "result": {
+    "method": "sealed_auction",
+    "direction": "forward",
+    "outcome": "awarded",
+    "winner": "a",
+    "winner_index": 0,
+    "price": 4611686018427387903,
+    "unit": "USD_CENTS",
+    "min_commits": 2,
+    "bid_count": 2,
+    "qualifying_count": 2
+   },
+   "properties": [
+    "sealed_bidding"
+   ]
+  },
+  {
+   "name": "zero_bid",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "direction": "reverse",
+    "unit": "USD",
+    "min_commits": 2
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "a",
+     "commitment": "sha256:57c5e8a5137b848abb39a79eaf007712b64437e802645c1c432152ea826e5711"
+    },
+    {
+     "index": 1,
+     "label": "b",
+     "commitment": "sha256:57c5e8a5137b848abb39a79eaf007712b64437e802645c1c432152ea826e5711"
+    }
+   ],
+   "inputs": [
+    {
+     "bid": 0
+    },
+    {
+     "bid": 0
+    }
+   ],
+   "result": {
+    "method": "sealed_auction",
+    "direction": "reverse",
+    "outcome": "awarded",
+    "winner": "a",
+    "winner_index": 0,
+    "price": 0,
+    "unit": "USD",
+    "min_commits": 2,
+    "bid_count": 2,
+    "qualifying_count": 2
+   },
+   "properties": [
+    "sealed_bidding"
+   ]
+  }
+ ]
+}

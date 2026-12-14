@@ -1,0 +1,149 @@
+{
+ "cases": [
+  {
+   "name": "default_pick1",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "candidates": [
+     "alice",
+     "bob"
+    ],
+    "pick": 1
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "alice",
+     "commitment": "sha256:1b577ba35be69350195f6b13cd9e8f42050dc0b7590d62efb6af9ec1473877be"
+    },
+    {
+     "index": 1,
+     "label": "bob",
+     "commitment": "sha256:59a415537bb687946d90a53ebaf0016937f62b82e23c7852842fafea4b04837b"
+    }
+   ],
+   "inputs": [
+    {
+     "nonce": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+     "nonce": "2222222222222222222222222222222222222222222222222222222222222222"
+    }
+   ],
+   "salts": [
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "result": {
+    "method": "fisher_yates_sha256",
+    "winner": "alice",
+    "selected": [
+     "alice"
+    ],
+    "candidates": [
+     "alice",
+     "bob"
+    ],
+    "pick": 1,
+    "entropy": "sha256:6b1d2906b37b1437bbdaafae7927820f0660e51f29ae219d28d50d1d11fee397",
+    "reveals": [
+     {
+      "index": 0,
+      "nonce": "1111111111111111111111111111111111111111111111111111111111111111",
+      "salt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     {
+      "index": 1,
+      "nonce": "2222222222222222222222222222222222222222222222222222222222222222",
+      "salt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     }
+    ]
+   },
+   "properties": [
+    "verifiability",
+    "commit_reveal_randomness"
+   ]
+  },
+  {
+   "name": "pick2_custom",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "candidates": [
+     "amy",
+     "max",
+     "zoe"
+    ],
+    "pick": 2
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "amy",
+     "commitment": "sha256:4922378e006c739f7fd5976c455f8c34dd7bee2e86f110a5f61b347c54a59e12"
+    },
+    {
+     "index": 1,
+     "label": "max",
+     "commitment": "sha256:4b4bcce7ae2094591752de5a062c36892fff3a57b4e37d01e89a0cb756042668"
+    },
+    {
+     "index": 2,
+     "label": "zoe",
+     "commitment": "sha256:ed946c28fb5b2a84f7ebabefdd248fe245962dab03b1520fd7b916064828c327"
+    }
+   ],
+   "inputs": [
+    {
+     "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "nonce": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+     "nonce": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+   ],
+   "salts": [
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "result": {
+    "method": "fisher_yates_sha256",
+    "winner": "amy",
+    "selected": [
+     "amy",
+     "max"
+    ],
+    "candidates": [
+     "amy",
+     "max",
+     "zoe"
+    ],
+    "pick": 2,
+    "entropy": "sha256:6b35bd66174431bb7365168cf21ea06352c9001966ced6ecf9e6cd23168532d2",
+    "reveals": [
+     {
+      "index": 0,
+      "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "salt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     {
+      "index": 1,
+      "nonce": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "salt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     {
+      "index": 2,
+      "nonce": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "salt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     }
+    ]
+   },
+   "properties": [
+    "verifiability",
+    "commit_reveal_randomness"
+   ]
+  }
+ ]
+}

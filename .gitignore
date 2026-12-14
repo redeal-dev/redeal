@@ -1,0 +1,13 @@
+target/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+build/
+*.egg-info/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store

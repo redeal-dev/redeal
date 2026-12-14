@@ -1,0 +1,164 @@
+{
+ "cases": [
+  {
+   "name": "settled_even",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "unit": "USD_CENTS"
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "buyer_co",
+     "commitment": "sha256:c414212be3ac7ae23678ab4fc6e73aaa02ca7fa7843be6b7e39383fb48947e25",
+     "role": "buyer"
+    },
+    {
+     "index": 1,
+     "label": "seller_co",
+     "commitment": "sha256:0268a6ab04bc96d27e785ec02ac67d8b51fb6430b43e28641884bf661018fa3b",
+     "role": "seller"
+    }
+   ],
+   "inputs": [
+    {
+     "bound": 1000
+    },
+    {
+     "bound": 600
+    }
+   ],
+   "result": {
+    "method": "double_blind_midpoint",
+    "outcome": "settled",
+    "price": 800,
+    "unit": "USD_CENTS"
+   },
+   "properties": [
+    "sealed_offers",
+    "individual_rationality",
+    "budget_balance"
+   ]
+  },
+  {
+   "name": "settled_odd_rounding",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "unit": "USD_CENTS"
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "buyer_co",
+     "commitment": "sha256:0f5d868e6fd9f996064f2a71777cfc41b942449aeb94792f177f786bf6a0a5c5",
+     "role": "buyer"
+    },
+    {
+     "index": 1,
+     "label": "seller_co",
+     "commitment": "sha256:0268a6ab04bc96d27e785ec02ac67d8b51fb6430b43e28641884bf661018fa3b",
+     "role": "seller"
+    }
+   ],
+   "inputs": [
+    {
+     "bound": 1001
+    },
+    {
+     "bound": 600
+    }
+   ],
+   "result": {
+    "method": "double_blind_midpoint",
+    "outcome": "settled",
+    "price": 800,
+    "unit": "USD_CENTS"
+   },
+   "properties": [
+    "sealed_offers",
+    "individual_rationality",
+    "budget_balance"
+   ]
+  },
+  {
+   "name": "settled_equal",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "unit": "USD_CENTS"
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "buyer_co",
+     "commitment": "sha256:6454dbb68953ad1501f928e5d5272ed303c86a4a8241685f41f6916de49279d7",
+     "role": "buyer"
+    },
+    {
+     "index": 1,
+     "label": "seller_co",
+     "commitment": "sha256:6454dbb68953ad1501f928e5d5272ed303c86a4a8241685f41f6916de49279d7",
+     "role": "seller"
+    }
+   ],
+   "inputs": [
+    {
+     "bound": 500
+    },
+    {
+     "bound": 500
+    }
+   ],
+   "result": {
+    "method": "double_blind_midpoint",
+    "outcome": "settled",
+    "price": 500,
+    "unit": "USD_CENTS"
+   },
+   "properties": [
+    "sealed_offers",
+    "individual_rationality",
+    "budget_balance"
+   ]
+  },
+  {
+   "name": "no_deal",
+   "deal_id": "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef",
+   "params": {
+    "unit": "USD_CENTS"
+   },
+   "parties": [
+    {
+     "index": 0,
+     "label": "buyer_co",
+     "commitment": "sha256:cbc1c71063b63b097aad80834326d7c9788b3ef72b85b85d052586a31f39a9f1",
+     "role": "buyer"
+    },
+    {
+     "index": 1,
+     "label": "seller_co",
+     "commitment": "sha256:0268a6ab04bc96d27e785ec02ac67d8b51fb6430b43e28641884bf661018fa3b",
+     "role": "seller"
+    }
+   ],
+   "inputs": [
+    {
+     "bound": 400
+    },
+    {
+     "bound": 600
+    }
+   ],
+   "result": {
+    "method": "double_blind_midpoint",
+    "outcome": "no_deal",
+    "price": null,
+    "unit": "USD_CENTS"
+   },
+   "properties": [
+    "sealed_offers",
+    "individual_rationality",
+    "budget_balance"
+   ]
+  }
+ ]
+}
