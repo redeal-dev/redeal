@@ -32,12 +32,15 @@ uvx redeal create --mechanism auction.v1 \
   --commit-ttl 86400 --reveal-ttl 86400 --json &gt; deal.json
 
 # 2. Inspect terms, seal via stdin (0600 receipt), wait &amp; verify offline
-uvx redeal inspect "$DEAL_ID" --token "$INVITE_TOKEN" --json
-printf '{"bid":380000}' | uvx redeal seal "$DEAL_ID" --token "$INVITE_TOKEN" \
+export REDEAL_TOKEN="$INVITE_TOKEN"
+uvx redeal inspect "$DEAL_ID" --json
+printf '{"bid":380000}' | uvx redeal seal "$DEAL_ID" \
   --input-stdin --expect-mechanism auction.v1 --expect-direction reverse \
   --expect-unit USD_CENTS --expect-bound 500000 --receipt-out receipt.json
-uvx redeal wait "$DEAL_ID" --token "$INVITE_TOKEN" --json &gt; cert.json
-uvx redeal verify cert.json --pubkey "$PUBKEY"</code></pre>
+uvx redeal wait "$DEAL_ID" --timeout 172800 --json &gt; cert.json
+curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey
+python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); assert hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest()=="558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"'
+uvx redeal verify cert.json --pubkey-file redeal.dev.pubkey</code></pre>
 </section>
 
 <section>
@@ -52,7 +55,7 @@ uvx redeal verify cert.json --pubkey "$PUBKEY"</code></pre>
 <li><strong><code>settle.v1</code></strong> — Bilateral overlap settlement between <code>buyer</code> and <code>seller</code> bounds (midpoint or <code>no_deal</code>).</li>
 <li><strong><code>flip.v1</code></strong> — Commit-reveal multi-party selection via unbiased Fisher-Yates sampling over combined nonces.</li>
 </ul>
-<p class="muted">Zero-disk reveal retention (plaintext openings live only in zeroized process memory), exact integer arithmetic with zero AI in resolution, and FIPS 204 ML-DSA-65 signatures paired with TLS 1.3 X25519MLKEM768.</p>
+<p class="muted">Private bids/bounds and salts (<code>auction.v1</code>, <code>settle.v1</code>) live only in zeroized process memory and never touch disk (<code>flip.v1</code> nonces and salts are published in certificates for self-verifying randomness), exact integer arithmetic with zero AI in resolution, and FIPS 204 ML-DSA-65 signatures (pinned out-of-band at <a href="https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey"><code>docs/redeal.dev.pubkey</code></a>, raw-key SHA-256 <code>sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159</code>) paired with TLS 1.3 X25519MLKEM768.</p>
 </section>
 
 <footer class="muted">

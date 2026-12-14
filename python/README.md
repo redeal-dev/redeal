@@ -26,17 +26,23 @@ uvx redeal create --mechanism auction.v1 \
   --params '{"direction":"reverse","unit":"USD_CENTS","bound":500000,"min_commits":2}' \
   --commit-ttl 86400 --reveal-ttl 86400 --json > deal.json
 
-printf '{"bid":380000}' | uvx redeal seal "$DEAL_ID" --token "$INVITE_TOKEN" \
+export REDEAL_TOKEN="$INVITE_TOKEN"
+printf '{"bid":380000}' | uvx redeal seal "$DEAL_ID" \
   --input-stdin --expect-mechanism auction.v1 --expect-direction reverse \
   --expect-unit USD_CENTS --receipt-out receipt.json
 
-uvx redeal wait "$DEAL_ID" --token "$INVITE_TOKEN" --json > cert.json
-uvx redeal verify cert.json --pubkey "$PUBKEY"
+uvx redeal wait "$DEAL_ID" --timeout 172800 --json > cert.json
+curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey
+python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); print("sha256:" + hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest())'
+uvx redeal verify cert.json --pubkey-file redeal.dev.pubkey
 ```
+
+Exporting `REDEAL_TOKEN` keeps bearer tokens out of process arguments (`ps`). Pin `redeal.dev.pubkey` out-of-band from [raw GitHub](https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey) and verify that the SHA-256 of the **raw 1,952-byte decoded key** matches `sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159` rather than trusting a live `/v1/status` fetch on every check.
 
 ## Python SDK & Offline Verification
 
 ```python
+from pathlib import Path
 from redeal import RedealClient, verify_certificate
 
 client = RedealClient("https://redeal.dev")
@@ -52,7 +58,7 @@ r1 = client.seal(deal.deal_id, deal.parties[1].invite_token, None, expect={"mech
 client.reveal(deal.deal_id, deal.parties[1].invite_token, r1.input, r1.salt)
 cert = client.wait_certificate(deal.deal_id, deal.parties[0].invite_token, receipt=r0)
 
-pubkey = client.status()["current_pubkey"]
+pubkey = Path("redeal.dev.pubkey").read_text().strip()
 verify_certificate(cert, pubkeys=[pubkey])
 ```
 
