@@ -1,6 +1,8 @@
 //! Mechanisms: auction.v1, settle.v1, flip.v1 (spec section 5).
 
-use crate::canon::{decode_hex_lower_zeroizing, hex_encode, CanonError, CanonField, CanonValue};
+use crate::canon::{
+    decode_hex_lower_zeroizing, hex_encode, is_lower_hex_sha256, CanonError, CanonField, CanonValue,
+};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -99,6 +101,14 @@ pub fn valid_unit(s: &str) -> bool {
     !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| (0x21..=0x7E).contains(&b))
 }
 
+fn valid_label(s: &str) -> bool {
+    s.len() <= 64 && s.trim() == s && is_printable(s)
+}
+
+fn valid_deal_id(deal_id: &str) -> bool {
+    deal_id.strip_prefix("d_").is_some_and(is_lower_hex_sha256)
+}
+
 fn valid_bound(v: &CanonValue) -> EResult<i128> {
     match v.as_int() {
         Some(n) if (0..=MAX_BID).contains(&n) => Ok(n),
@@ -112,15 +122,22 @@ fn obj_only<'a>(
     err: EngineError,
 ) -> EResult<&'a [CanonField]> {
     let fields = v.as_object().ok_or(err)?;
-    for f in fields {
-        if !allowed.contains(&f.key.as_str()) {
+    if fields.len() > allowed.len() {
+        return Err(err);
+    }
+    for (i, f) in fields.iter().enumerate() {
+        if !allowed.contains(&f.key.as_str())
+            || fields
+                .get(..i)
+                .is_some_and(|prev| prev.iter().any(|p| p.key == f.key))
+        {
             return Err(err);
         }
     }
     Ok(fields)
 }
 
-fn check_item(params: &CanonValue) -> EResult<Option<String>> {
+fn check_item(params: &CanonValue) -> EResult<Option<&str>> {
     let Some(item) = params.get("item") else {
         return Ok(None);
     };
@@ -128,16 +145,97 @@ fn check_item(params: &CanonValue) -> EResult<Option<String>> {
     if s.len() > 256 || !is_printable(s) {
         return Err(EngineError::InvalidParams);
     }
-    Ok(Some(s.to_string()))
+    Ok(Some(s))
 }
 
-fn check_unit(params: &CanonValue) -> EResult<String> {
-    let unit = params
+fn check_unit(params: &CanonValue) -> EResult<&str> {
+    params
         .get("unit")
         .and_then(|v| v.as_str())
         .filter(|s| valid_unit(s))
+        .ok_or(EngineError::InvalidParams)
+}
+
+struct AuctionParams<'a> {
+    direction: &'a str,
+    unit: &'a str,
+    item: Option<&'a str>,
+    min_commits: i128,
+    bound: Option<i128>,
+}
+
+fn check_auction_params(params: &CanonValue, max_parties: usize) -> EResult<AuctionParams<'_>> {
+    obj_only(
+        params,
+        &["direction", "unit", "bound", "min_commits", "item"],
+        EngineError::InvalidParams,
+    )?;
+    let direction = params
+        .get("direction")
+        .and_then(|v| v.as_str())
+        .filter(|s| *s == "reverse" || *s == "forward")
         .ok_or(EngineError::InvalidParams)?;
-    Ok(unit.to_string())
+    let unit = check_unit(params)?;
+    let item = check_item(params)?;
+    let n = max_parties as i128;
+    let min_commits = match params.get("min_commits") {
+        Some(v) => v
+            .as_int()
+            .filter(|m| (2..=n).contains(m))
+            .ok_or(EngineError::InvalidParams)?,
+        None => 2,
+    };
+    let bound = match params.get("bound") {
+        Some(v) => v
+            .as_int()
+            .filter(|b| (0..=MAX_BID).contains(b))
+            .map(Some)
+            .ok_or(EngineError::InvalidParams)?,
+        None => None,
+    };
+    Ok(AuctionParams {
+        direction,
+        unit,
+        item,
+        min_commits,
+        bound,
+    })
+}
+
+fn check_settle_params(params: &CanonValue) -> EResult<(&str, Option<&str>)> {
+    obj_only(params, &["unit", "item"], EngineError::InvalidParams)?;
+    let unit = check_unit(params)?;
+    let item = check_item(params)?;
+    Ok((unit, item))
+}
+
+fn check_candidates(arr: &[CanonValue]) -> EResult<Vec<&str>> {
+    if !(2..=128).contains(&arr.len()) {
+        return Err(EngineError::InvalidParams);
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for c in arr {
+        let s = c
+            .as_str()
+            .filter(|s| (1..=64).contains(&s.len()) && is_printable(s))
+            .ok_or(EngineError::InvalidParams)?;
+        if out.contains(&s) {
+            return Err(EngineError::InvalidParams);
+        }
+        out.push(s);
+    }
+    Ok(out)
+}
+
+fn check_pick(params: &CanonValue, max_pick: usize) -> EResult<usize> {
+    match params.get("pick") {
+        Some(v) => v
+            .as_int()
+            .and_then(|p| usize::try_from(p).ok())
+            .filter(|&p| (1..=max_pick).contains(&p))
+            .ok_or(EngineError::InvalidParams),
+        None => Ok(1),
+    }
 }
 
 /// Validate raw party labels (spec 5.1). Returns specs in order.
@@ -156,7 +254,7 @@ pub fn validate_parties(mech: Mechanism, raw: &[CanonValue]) -> EResult<Vec<Part
             .get("label")
             .and_then(|v| v.as_str())
             .ok_or(EngineError::InvalidParams)?;
-        if label.len() > 64 || label.trim() != label || !is_printable(label) {
+        if !valid_label(label) {
             return Err(EngineError::InvalidParams);
         }
         if specs.iter().any(|s| s.label == label) {
@@ -197,47 +295,22 @@ pub fn validate_params(
 ) -> EResult<CanonValue> {
     match mech {
         Mechanism::AuctionV1 => {
-            obj_only(
-                params,
-                &["direction", "unit", "bound", "min_commits", "item"],
-                EngineError::InvalidParams,
-            )?;
-            let direction = params
-                .get("direction")
-                .and_then(|v| v.as_str())
-                .filter(|s| *s == "reverse" || *s == "forward")
-                .ok_or(EngineError::InvalidParams)?;
-            let unit = check_unit(params)?;
-            let item = check_item(params)?;
-            let n = parties.len() as i128;
-            let min_commits = match params.get("min_commits") {
-                Some(v) => v
-                    .as_int()
-                    .filter(|m| (2..=n).contains(m))
-                    .ok_or(EngineError::InvalidParams)?,
-                None => 2,
-            };
+            let ap = check_auction_params(params, parties.len())?;
             let mut fields = vec![
-                CanonField::new("direction", CanonValue::string(direction)),
-                CanonField::new("min_commits", CanonValue::int(min_commits)),
-                CanonField::new("unit", CanonValue::string(unit)),
+                CanonField::new("direction", CanonValue::string(ap.direction)),
+                CanonField::new("min_commits", CanonValue::int(ap.min_commits)),
+                CanonField::new("unit", CanonValue::string(ap.unit)),
             ];
-            if let Some(bound) = params.get("bound") {
-                let b = bound
-                    .as_int()
-                    .filter(|b| (0..=MAX_BID).contains(b))
-                    .ok_or(EngineError::InvalidParams)?;
+            if let Some(b) = ap.bound {
                 fields.push(CanonField::new("bound", CanonValue::int(b)));
             }
-            if let Some(s) = item {
+            if let Some(s) = ap.item {
                 fields.push(CanonField::new("item", CanonValue::string(s)));
             }
             Ok(CanonValue::object(fields))
         }
         Mechanism::SettleV1 => {
-            obj_only(params, &["unit", "item"], EngineError::InvalidParams)?;
-            let item = check_item(params)?;
-            let unit = check_unit(params)?;
+            let (unit, item) = check_settle_params(params)?;
             let mut fields = vec![CanonField::new("unit", CanonValue::string(unit))];
             if let Some(s) = item {
                 fields.push(CanonField::new("item", CanonValue::string(s)));
@@ -246,43 +319,17 @@ pub fn validate_params(
         }
         Mechanism::FlipV1 => {
             obj_only(params, &["candidates", "pick"], EngineError::InvalidParams)?;
-            let mut candidates: Vec<String> = match params.get("candidates") {
-                Some(v) => {
-                    let arr = v.as_array().ok_or(EngineError::InvalidParams)?;
-                    if !(2..=128).contains(&arr.len()) {
-                        return Err(EngineError::InvalidParams);
-                    }
-                    let mut out = Vec::new();
-                    for c in arr {
-                        let s = c
-                            .as_str()
-                            .filter(|s| (1..=64).contains(&s.len()) && is_printable(s))
-                            .ok_or(EngineError::InvalidParams)?;
-                        if out.iter().any(|x| x == s) {
-                            return Err(EngineError::InvalidParams);
-                        }
-                        out.push(s.to_string());
-                    }
-                    out
-                }
-                None => parties.iter().map(|p| p.label.clone()).collect(),
+            let mut candidates: Vec<&str> = match params.get("candidates") {
+                Some(v) => check_candidates(v.as_array().ok_or(EngineError::InvalidParams)?)?,
+                None => parties.iter().map(|p| p.label.as_str()).collect(),
             };
             candidates.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-            let pick = match params.get("pick") {
-                Some(v) => {
-                    let p = v.as_int().ok_or(EngineError::InvalidParams)?;
-                    if p < 1 || p > candidates.len() as i128 {
-                        return Err(EngineError::InvalidParams);
-                    }
-                    p
-                }
-                None => 1,
-            };
+            let pick = check_pick(params, candidates.len())?;
             let cand_vals: Vec<CanonValue> =
                 candidates.into_iter().map(CanonValue::string).collect();
             Ok(CanonValue::object(vec![
                 CanonField::new("candidates", CanonValue::Array(cand_vals)),
-                CanonField::new("pick", CanonValue::int(pick)),
+                CanonField::new("pick", CanonValue::int(pick as i128)),
             ]))
         }
     }
@@ -361,6 +408,55 @@ pub struct ComputeParty {
     pub commitment: String,
 }
 
+fn validate_compute_inputs(
+    mech: Mechanism,
+    parties: &[ComputeParty],
+    inputs: &[CanonValue],
+) -> EResult<()> {
+    let count_ok = match mech {
+        Mechanism::SettleV1 => parties.len() == 2,
+        Mechanism::AuctionV1 | Mechanism::FlipV1 => (2..=64).contains(&parties.len()),
+    };
+    if !count_ok || parties.len() != inputs.len() {
+        return Err(EngineError::InvalidInput);
+    }
+    let mut seen_labels: Vec<&str> = Vec::with_capacity(parties.len());
+    let mut prev_idx: Option<usize> = None;
+    for (i, p) in parties.iter().enumerate() {
+        if !valid_label(&p.label) {
+            return Err(EngineError::InvalidParams);
+        }
+        if seen_labels.contains(&p.label.as_str()) {
+            return Err(EngineError::DuplicateLabel);
+        }
+        seen_labels.push(&p.label);
+        if !p
+            .commitment
+            .strip_prefix("sha256:")
+            .is_some_and(is_lower_hex_sha256)
+        {
+            return Err(EngineError::InvalidCommitment);
+        }
+        match mech {
+            Mechanism::SettleV1 | Mechanism::FlipV1 => {
+                if p.index != i {
+                    return Err(EngineError::InvalidInput);
+                }
+            }
+            Mechanism::AuctionV1 => {
+                if p.index >= 64 || prev_idx.is_some_and(|prev| p.index <= prev) {
+                    return Err(EngineError::InvalidInput);
+                }
+                prev_idx = Some(p.index);
+            }
+        }
+    }
+    for inp in inputs {
+        validate_input(mech, inp)?;
+    }
+    Ok(())
+}
+
 /// Compute `(result, properties)` for active parties.
 pub fn compute(
     mech: Mechanism,
@@ -370,9 +466,10 @@ pub fn compute(
     inputs: &[CanonValue],
     salts: &[Option<&str>],
 ) -> EResult<(CanonValue, Vec<String>)> {
-    if parties.is_empty() || parties.len() != inputs.len() {
+    if !valid_deal_id(deal_id) {
         return Err(EngineError::InvalidInput);
     }
+    validate_compute_inputs(mech, parties, inputs)?;
     match mech {
         Mechanism::AuctionV1 => auction(deal_id, params, parties, inputs),
         Mechanism::SettleV1 => settle(deal_id, params, parties, inputs),
@@ -386,27 +483,22 @@ fn auction(
     parties: &[ComputeParty],
     inputs: &[CanonValue],
 ) -> EResult<(CanonValue, Vec<String>)> {
-    let direction = params
-        .get("direction")
-        .and_then(|v| v.as_str())
-        .filter(|s| *s == "reverse" || *s == "forward")
-        .ok_or(EngineError::InvalidParams)?;
-    let unit = check_unit(params)?;
-    let reverse = direction == "reverse";
-    let bound = params.get("bound").and_then(|v| v.as_int());
-    let mut qualifying: Vec<usize> = Vec::new();
+    let ap = check_auction_params(params, parties.len())?;
+    let reverse = ap.direction == "reverse";
+    let mut qualifying: Zeroizing<Vec<(usize, i128)>> =
+        Zeroizing::new(Vec::with_capacity(inputs.len()));
     for (i, inp) in inputs.iter().enumerate() {
         let bid = inp
             .get("bid")
             .and_then(|v| v.as_int())
             .ok_or(EngineError::InvalidInput)?;
-        let ok = match bound {
+        let ok = match ap.bound {
             None => true,
             Some(b) if reverse => bid <= b,
             Some(b) => bid >= b,
         };
         if ok {
-            qualifying.push(i);
+            qualifying.push((i, bid));
         }
     }
     let active_count = inputs.len();
@@ -420,12 +512,7 @@ fn auction(
     } else {
         let best = qualifying
             .iter()
-            .filter_map(|&i| {
-                inputs
-                    .get(i)
-                    .and_then(|v| v.get("bid"))
-                    .and_then(|v| v.as_int())
-            })
+            .map(|&(_, b)| b)
             .fold(None::<i128>, |acc, b| {
                 Some(match acc {
                     None => b,
@@ -436,14 +523,8 @@ fn auction(
             .ok_or(EngineError::InvalidInput)?;
         let tied: Vec<usize> = qualifying
             .iter()
-            .copied()
-            .filter(|&i| {
-                inputs
-                    .get(i)
-                    .and_then(|v| v.get("bid"))
-                    .and_then(|v| v.as_int())
-                    == Some(best)
-            })
+            .filter(|&&(_, b)| b == best)
+            .map(|&(i, _)| i)
             .collect();
         let mut winner_idx = tied.first().copied().unwrap_or_default();
         if tied.len() > 1 {
@@ -474,26 +555,22 @@ fn auction(
             CanonValue::int(best),
         )
     };
-    let min_commits = params
-        .get("min_commits")
-        .and_then(|v| v.as_int())
-        .unwrap_or(2);
     let mut fields = vec![
         CanonField::new("method", CanonValue::string("sealed_auction")),
-        CanonField::new("direction", CanonValue::string(direction)),
+        CanonField::new("direction", CanonValue::string(ap.direction)),
         CanonField::new("outcome", CanonValue::string(outcome)),
         CanonField::new("winner", winner),
         CanonField::new("winner_index", winner_index),
         CanonField::new("price", price),
-        CanonField::new("unit", CanonValue::string(unit)),
-        CanonField::new("min_commits", CanonValue::int(min_commits)),
+        CanonField::new("unit", CanonValue::string(ap.unit)),
+        CanonField::new("min_commits", CanonValue::int(ap.min_commits)),
         CanonField::new("bid_count", CanonValue::int(active_count as i128)),
         CanonField::new(
             "qualifying_count",
             CanonValue::int(qualifying.len() as i128),
         ),
     ];
-    if let Some(b) = bound {
+    if let Some(b) = ap.bound {
         fields.push(CanonField::new("bound", CanonValue::int(b)));
     }
     Ok((
@@ -508,10 +585,7 @@ fn settle(
     parties: &[ComputeParty],
     inputs: &[CanonValue],
 ) -> EResult<(CanonValue, Vec<String>)> {
-    if parties.len() != 2 || inputs.len() != 2 {
-        return Err(EngineError::InvalidInput);
-    }
-    let unit = check_unit(params)?;
+    let (unit, _) = check_settle_params(params)?;
     let buyer = inputs
         .first()
         .and_then(|v| v.get("bound"))
@@ -525,7 +599,7 @@ fn settle(
     let (outcome, price) = if buyer < seller {
         ("no_deal", CanonValue::Null)
     } else {
-        let total = buyer + seller;
+        let total = buyer.checked_add(seller).ok_or(EngineError::InvalidInput)?;
         let mut p = total / 2;
         if total % 2 != 0 {
             let bc = parties
@@ -564,6 +638,14 @@ fn settle(
 
 /// entropy_bytes per spec 5.4 (also used by verifiers to recompute).
 pub fn flip_entropy(deal_id: &str, nonces_hex: &[&str]) -> EResult<Zeroizing<Vec<u8>>> {
+    if !valid_deal_id(deal_id) || nonces_hex.len() > 64 {
+        return Err(EngineError::InvalidInput);
+    }
+    for nonce in nonces_hex {
+        if !(32..=128).contains(&nonce.len()) {
+            return Err(EngineError::InvalidInput);
+        }
+    }
     let prefix = b"redeal/flip-entropy:";
     let est =
         prefix.len() + deal_id.len() + nonces_hex.iter().map(|n| 2 + n.len() / 2).sum::<usize>();
@@ -588,20 +670,28 @@ fn flip(
     inputs: &[CanonValue],
     salts: &[Option<&str>],
 ) -> EResult<(CanonValue, Vec<String>)> {
+    obj_only(params, &["candidates", "pick"], EngineError::InvalidParams)?;
     let arr_in = params
         .get("candidates")
         .and_then(|v| v.as_array())
         .ok_or(EngineError::InvalidParams)?;
-    let mut candidates: Vec<String> = Vec::with_capacity(arr_in.len());
-    for v in arr_in {
-        candidates.push(v.as_str().ok_or(EngineError::InvalidParams)?.to_string());
+    let candidates = check_candidates(arr_in)?;
+    if !candidates
+        .iter()
+        .zip(candidates.iter().skip(1))
+        .all(|(a, b)| a.as_bytes() < b.as_bytes())
+    {
+        return Err(EngineError::InvalidParams);
     }
-    let pick_raw = params.get("pick").and_then(|v| v.as_int()).unwrap_or(1);
-    let pick = usize::try_from(pick_raw)
-        .ok()
-        .filter(|&p| (1..=candidates.len()).contains(&p))
-        .ok_or(EngineError::InvalidParams)?;
-    let mut nonces: Vec<&str> = Vec::new();
+    let pick = check_pick(params, candidates.len())?;
+    if salts.len() != parties.len() {
+        return Err(EngineError::InvalidInput);
+    }
+    for s_opt in salts {
+        let s = (*s_opt).ok_or(EngineError::InvalidInput)?;
+        decode_salt(s)?;
+    }
+    let mut nonces: Vec<&str> = Vec::with_capacity(inputs.len());
     for inp in inputs {
         nonces.push(
             inp.get("nonce")
@@ -628,20 +718,14 @@ fn flip(
     let selected: Vec<CanonValue> = arr
         .iter()
         .take(pick)
-        .map(|s| CanonValue::string(s.clone()))
+        .map(|&s| CanonValue::string(s))
         .collect();
-    let winner = arr.first().cloned().ok_or(EngineError::InvalidInput)?;
-    let mut reveals = Vec::new();
-    for i in 0..parties.len() {
-        let salt = salts
-            .get(i)
-            .copied()
-            .flatten()
-            .ok_or(EngineError::InvalidInput)?;
-        let nonce = nonces.get(i).copied().ok_or(EngineError::InvalidInput)?;
-        let index = parties.get(i).map(|p| p.index).unwrap_or(i);
+    let winner = arr.first().copied().ok_or(EngineError::InvalidInput)?;
+    let mut reveals = Vec::with_capacity(parties.len());
+    for ((party, &nonce), &salt_opt) in parties.iter().zip(&nonces).zip(salts) {
+        let salt = salt_opt.ok_or(EngineError::InvalidInput)?;
         reveals.push(CanonValue::object(vec![
-            CanonField::new("index", CanonValue::int(index as i128)),
+            CanonField::new("index", CanonValue::int(party.index as i128)),
             CanonField::new("nonce", CanonValue::string(nonce)),
             CanonField::new("salt", CanonValue::string(salt)),
         ]));

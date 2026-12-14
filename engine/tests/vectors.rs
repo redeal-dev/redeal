@@ -1,10 +1,10 @@
 //! Vector-driven tests: frozen vectors/*.json are the oracle.
 
-use engine::canon::{decode_hex_lower, parse, CanonValue};
+use engine::canon::{decode_hex_lower, parse, CanonField, CanonValue};
 use engine::cert::{external_mu, pubkey_from_seed, pubkey_from_spki, sign_dev, verify_raw};
 use engine::mechanism::{
-    compute, decode_salt, validate_input, validate_params, validate_parties, ComputeParty,
-    Mechanism,
+    commitment, compute, decode_salt, flip_entropy, min_commits_of, validate_input,
+    validate_params, validate_parties, ComputeParty, EngineError, Mechanism, MAX_BID,
 };
 
 fn load(name: &str) -> CanonValue {
@@ -330,4 +330,815 @@ fn validation_boundaries_and_settle_bit1() {
     )
     .expect("settle bit1");
     assert_eq!(res.get("price").and_then(|v| v.as_int()), Some(4));
+}
+
+fn test_party(index: usize, label: &str, byte: &str) -> ComputeParty {
+    ComputeParty {
+        index,
+        label: label.to_string(),
+        commitment: format!("sha256:{}", byte.repeat(32)),
+    }
+}
+
+fn assert_compute_err(
+    mech: Mechanism,
+    deal_id: &str,
+    params: &CanonValue,
+    parties: &[ComputeParty],
+    inputs: &[CanonValue],
+    salts: &[Option<&str>],
+    expected: EngineError,
+) {
+    assert_eq!(
+        compute(mech, deal_id, params, parties, inputs, salts).err(),
+        Some(expected)
+    );
+}
+
+#[test]
+fn compute_settle_negative_cases() {
+    let deal_id = "d_0000000000000000000000000000000000000000000000000000000000000001";
+    let parties = vec![test_party(0, "buyer", "11"), test_party(1, "seller", "22")];
+    let params = parse(br#"{"unit":"USD"}"#).expect("params");
+    let ok_inputs = [
+        parse(br#"{"bound":5}"#).expect("b0"),
+        parse(br#"{"bound":2}"#).expect("b1"),
+    ];
+
+    for bad_inputs in [
+        [
+            CanonValue::object(vec![CanonField::new("bound", CanonValue::int(i128::MAX))]),
+            CanonValue::object(vec![CanonField::new("bound", CanonValue::int(1))]),
+        ],
+        [
+            CanonValue::object(vec![CanonField::new("bound", CanonValue::int(MAX_BID + 1))]),
+            CanonValue::object(vec![CanonField::new("bound", CanonValue::int(0))]),
+        ],
+        [
+            CanonValue::object(vec![CanonField::new("bound", CanonValue::int(-1))]),
+            CanonValue::object(vec![CanonField::new("bound", CanonValue::int(-2))]),
+        ],
+    ] {
+        assert_compute_err(
+            Mechanism::SettleV1,
+            deal_id,
+            &params,
+            &parties,
+            &bad_inputs,
+            &[None, None],
+            EngineError::InvalidInput,
+        );
+    }
+
+    for bad_p in [
+        parse(br#"{"unit":"USD","extra":1}"#).expect("bad"),
+        parse(br#"{"unit":"USD","item":""}"#).expect("empty_item"),
+        parse(br#"{"unit":"US D"}"#).expect("space_unit"),
+    ] {
+        assert_compute_err(
+            Mechanism::SettleV1,
+            deal_id,
+            &bad_p,
+            &parties,
+            &ok_inputs,
+            &[None, None],
+            EngineError::InvalidParams,
+        );
+    }
+
+    assert_compute_err(
+        Mechanism::SettleV1,
+        deal_id,
+        &params,
+        &[test_party(0, "a", "11")],
+        &[ok_inputs[0].clone()],
+        &[None],
+        EngineError::InvalidInput,
+    );
+    let three_parties = vec![
+        test_party(0, "a", "11"),
+        test_party(1, "b", "22"),
+        test_party(2, "c", "33"),
+    ];
+    let three_inputs = [
+        ok_inputs[0].clone(),
+        ok_inputs[1].clone(),
+        ok_inputs[1].clone(),
+    ];
+    assert_compute_err(
+        Mechanism::SettleV1,
+        deal_id,
+        &params,
+        &three_parties,
+        &three_inputs,
+        &[None, None, None],
+        EngineError::InvalidInput,
+    );
+    assert_compute_err(
+        Mechanism::SettleV1,
+        deal_id,
+        &params,
+        &[test_party(0, "a", "11"), test_party(2, "b", "22")],
+        &ok_inputs,
+        &[None, None],
+        EngineError::InvalidInput,
+    );
+    assert_compute_err(
+        Mechanism::SettleV1,
+        deal_id,
+        &params,
+        &parties,
+        &[ok_inputs[0].clone()],
+        &[None, None],
+        EngineError::InvalidInput,
+    );
+}
+
+#[test]
+fn compute_auction_negative_cases() {
+    let deal_id = "d_0000000000000000000000000000000000000000000000000000000000000002";
+    let parties = vec![test_party(0, "a", "11"), test_party(1, "b", "22")];
+    let params = parse(br#"{"direction":"reverse","unit":"USD","min_commits":2}"#).expect("p");
+    let ok_inputs = [
+        parse(br#"{"bid":10}"#).expect("i0"),
+        parse(br#"{"bid":20}"#).expect("i1"),
+    ];
+
+    let bad_input_cases = [
+        CanonValue::object(vec![CanonField::new("bid", CanonValue::int(-1))]),
+        CanonValue::object(vec![CanonField::new("bid", CanonValue::int(MAX_BID + 1))]),
+        parse(br#"{"bid":10,"extra":1}"#).expect("extra"),
+    ];
+    for bad in bad_input_cases {
+        assert_compute_err(
+            Mechanism::AuctionV1,
+            deal_id,
+            &params,
+            &parties,
+            &[bad, ok_inputs[1].clone()],
+            &[None, None],
+            EngineError::InvalidInput,
+        );
+    }
+
+    let bad_param_cases = [
+        parse(br#"{"direction":"reverse","unit":"USD","bound":"100"}"#).expect("non_int_bound"),
+        parse(br#"{"direction":"reverse","unit":"USD","bound":null}"#).expect("null_bound"),
+        parse(br#"{"direction":"reverse","unit":"USD","bound":-1}"#).expect("neg_bound"),
+        CanonValue::object(vec![
+            CanonField::new("direction", CanonValue::string("reverse")),
+            CanonField::new("unit", CanonValue::string("USD")),
+            CanonField::new("bound", CanonValue::int(MAX_BID + 1)),
+        ]),
+        parse(br#"{"direction":"reverse","unit":"USD","min_commits":1}"#).expect("min_lt_2"),
+        parse(br#"{"direction":"reverse","unit":"USD","min_commits":3}"#).expect("min_gt_n"),
+        parse(br#"{"direction":"reverse","unit":"USD","min_commits":"2"}"#).expect("non_int_mc"),
+        parse(br#"{"direction":"reverse","unit":"USD","min_commits":null}"#).expect("null_mc"),
+        parse(br#"{"direction":"reverse","unit":"USD","unknown":true}"#).expect("unknown"),
+        parse(br#"{"direction":"sideways","unit":"USD"}"#).expect("dir"),
+        parse(br#"{"direction":"reverse","unit":"USD","item":""}"#).expect("item"),
+        parse(br#"{"direction":"reverse","unit":""}"#).expect("unit"),
+    ];
+    for bad_p in &bad_param_cases {
+        assert_compute_err(
+            Mechanism::AuctionV1,
+            deal_id,
+            bad_p,
+            &parties,
+            &ok_inputs,
+            &[None, None],
+            EngineError::InvalidParams,
+        );
+    }
+
+    for bad_parties in [
+        vec![test_party(1, "a", "11"), test_party(1, "b", "22")],
+        vec![test_party(2, "a", "11"), test_party(1, "b", "22")],
+        vec![test_party(0, "a", "11"), test_party(64, "b", "22")],
+    ] {
+        assert_compute_err(
+            Mechanism::AuctionV1,
+            deal_id,
+            &params,
+            &bad_parties,
+            &ok_inputs,
+            &[None, None],
+            EngineError::InvalidInput,
+        );
+    }
+    assert_compute_err(
+        Mechanism::AuctionV1,
+        deal_id,
+        &params,
+        &[test_party(0, "a", "11")],
+        &[ok_inputs[0].clone()],
+        &[None],
+        EngineError::InvalidInput,
+    );
+    assert_compute_err(
+        Mechanism::AuctionV1,
+        deal_id,
+        &params,
+        &parties,
+        &[ok_inputs[0].clone()],
+        &[None, None],
+        EngineError::InvalidInput,
+    );
+
+    assert_compute_err(
+        Mechanism::AuctionV1,
+        deal_id,
+        &params,
+        &[test_party(0, "a", "11"), test_party(1, "a", "22")],
+        &ok_inputs,
+        &[None, None],
+        EngineError::DuplicateLabel,
+    );
+    for bad_lbl in ["", " a", &"a".repeat(65), "a\nb"] {
+        assert_compute_err(
+            Mechanism::AuctionV1,
+            deal_id,
+            &params,
+            &[test_party(0, bad_lbl, "11"), test_party(1, "b", "22")],
+            &ok_inputs,
+            &[None, None],
+            EngineError::InvalidParams,
+        );
+    }
+
+    for bad_commit in [
+        "11".repeat(32),
+        format!("sha256:{}", "AA".repeat(32)),
+        "sha256:deadbeef".to_string(),
+    ] {
+        let bad_parties = vec![
+            ComputeParty {
+                index: 0,
+                label: "a".to_string(),
+                commitment: bad_commit,
+            },
+            test_party(1, "b", "22"),
+        ];
+        assert_compute_err(
+            Mechanism::AuctionV1,
+            deal_id,
+            &params,
+            &bad_parties,
+            &ok_inputs,
+            &[None, None],
+            EngineError::InvalidCommitment,
+        );
+    }
+}
+
+#[test]
+fn compute_flip_negative_cases() {
+    let deal_id = "d_0000000000000000000000000000000000000000000000000000000000000003";
+    let parties = vec![test_party(0, "alice", "11"), test_party(1, "bob", "22")];
+    let params = parse(br#"{"candidates":["alice","bob"],"pick":1}"#).expect("p");
+    let inputs = [
+        CanonValue::object(vec![CanonField::new(
+            "nonce",
+            CanonValue::string("11".repeat(32)),
+        )]),
+        CanonValue::object(vec![CanonField::new(
+            "nonce",
+            CanonValue::string("22".repeat(32)),
+        )]),
+    ];
+    let s1 = "aa".repeat(32);
+    let s2 = "bb".repeat(32);
+    let ok_salts = [Some(s1.as_str()), Some(s2.as_str())];
+
+    let utf8_too_long = "é".repeat(33); // 66 UTF-8 bytes > 64 bytes
+    let too_many_cands: Vec<CanonValue> = (0..129)
+        .map(|i| CanonValue::string(format!("c{i:03}")))
+        .collect();
+    let bad_param_cases = [
+        parse(br#"{"candidates":["bob","alice"],"pick":1}"#).expect("unsorted"),
+        parse(br#"{"candidates":["alice","alice"],"pick":1}"#).expect("dup"),
+        parse(br#"{"candidates":["alice"],"pick":1}"#).expect("one"),
+        parse(br#"{"candidates":["alice","bob"],"pick":"1"}"#).expect("str_pick"),
+        parse(br#"{"candidates":["alice","bob"],"pick":null}"#).expect("null_pick"),
+        parse(br#"{"candidates":["alice","bob"],"pick":0}"#).expect("pick0"),
+        parse(br#"{"candidates":["alice","bob"],"pick":3}"#).expect("pick3"),
+        parse(br#"{"pick":1}"#).expect("omitted_cands"),
+        parse(br#"{"candidates":["","a"],"pick":1}"#).expect("empty_cand"),
+        parse(br#"{"candidates":["a","b\nc"],"pick":1}"#).expect("ctrl_cand"),
+        CanonValue::object(vec![
+            CanonField::new(
+                "candidates",
+                CanonValue::Array(vec![
+                    CanonValue::string("a"),
+                    CanonValue::string(utf8_too_long),
+                ]),
+            ),
+            CanonField::new("pick", CanonValue::int(1)),
+        ]),
+        CanonValue::object(vec![
+            CanonField::new(
+                "candidates",
+                CanonValue::Array(vec![
+                    CanonValue::string("a"),
+                    CanonValue::string("b\u{202e}c"),
+                ]),
+            ),
+            CanonField::new("pick", CanonValue::int(1)),
+        ]),
+        CanonValue::object(vec![CanonField::new(
+            "candidates",
+            CanonValue::Array(too_many_cands),
+        )]),
+    ];
+    for bad_p in &bad_param_cases {
+        assert_compute_err(
+            Mechanism::FlipV1,
+            deal_id,
+            bad_p,
+            &parties,
+            &inputs,
+            &ok_salts,
+            EngineError::InvalidParams,
+        );
+    }
+
+    for bad_salt in [
+        "not-hex".to_string(),
+        "aa".repeat(15),
+        "aa".repeat(65),
+        "AA".repeat(32),
+    ] {
+        assert_compute_err(
+            Mechanism::FlipV1,
+            deal_id,
+            &params,
+            &parties,
+            &inputs,
+            &[Some(bad_salt.as_str()), Some(s2.as_str())],
+            EngineError::InvalidSalt,
+        );
+    }
+
+    assert_compute_err(
+        Mechanism::FlipV1,
+        deal_id,
+        &params,
+        &parties,
+        &inputs,
+        &[None, Some(s2.as_str())],
+        EngineError::InvalidInput,
+    );
+    assert_compute_err(
+        Mechanism::FlipV1,
+        deal_id,
+        &params,
+        &parties,
+        &inputs,
+        &[Some(s1.as_str())],
+        EngineError::InvalidInput,
+    );
+    assert_compute_err(
+        Mechanism::FlipV1,
+        deal_id,
+        &params,
+        &parties,
+        &inputs,
+        &[Some(s1.as_str()), Some(s2.as_str()), Some(s1.as_str())],
+        EngineError::InvalidInput,
+    );
+    assert_compute_err(
+        Mechanism::FlipV1,
+        deal_id,
+        &params,
+        &[test_party(0, "alice", "11"), test_party(2, "bob", "22")],
+        &inputs,
+        &ok_salts,
+        EngineError::InvalidInput,
+    );
+    assert_compute_err(
+        Mechanism::FlipV1,
+        deal_id,
+        &params,
+        &[test_party(0, "alice", "11")],
+        &[inputs[0].clone()],
+        &[Some(s1.as_str())],
+        EngineError::InvalidInput,
+    );
+    for bad_nonce in [
+        "11".repeat(15),
+        "11".repeat(65),
+        "AA".repeat(32),
+        "zz".repeat(16),
+    ] {
+        let bad_in = [
+            CanonValue::object(vec![CanonField::new(
+                "nonce",
+                CanonValue::string(bad_nonce),
+            )]),
+            inputs[1].clone(),
+        ];
+        assert_compute_err(
+            Mechanism::FlipV1,
+            deal_id,
+            &params,
+            &parties,
+            &bad_in,
+            &ok_salts,
+            EngineError::InvalidInput,
+        );
+    }
+
+    let (res, _) = compute(
+        Mechanism::FlipV1,
+        deal_id,
+        &parse(br#"{"candidates":["alice","bob"],"pick":2}"#).expect("pick_eq_len"),
+        &parties,
+        &inputs,
+        &ok_salts,
+    )
+    .expect("pick == len");
+    assert_eq!(
+        res.get("selected")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len()),
+        Some(2)
+    );
+}
+
+#[test]
+fn auction_forward_with_bound_and_boundaries() {
+    let deal_id = "d_0000000000000000000000000000000000000000000000000000000000000004";
+    let two_parties = vec![test_party(0, "a", "11"), test_party(1, "b", "22")];
+    let three_parties = vec![
+        test_party(0, "a", "11"),
+        test_party(1, "b", "22"),
+        test_party(2, "c", "33"),
+    ];
+
+    let fwd_params = parse(br#"{"direction":"forward","unit":"USD","bound":100}"#).expect("fp");
+    let mixed_inputs = [
+        parse(br#"{"bid":50}"#).expect("b0"),
+        parse(br#"{"bid":100}"#).expect("b1"),
+        parse(br#"{"bid":150}"#).expect("b2"),
+    ];
+    let (res, _) = compute(
+        Mechanism::AuctionV1,
+        deal_id,
+        &fwd_params,
+        &three_parties,
+        &mixed_inputs,
+        &[None, None, None],
+    )
+    .expect("forward mixed");
+    assert_eq!(res.get("outcome").and_then(|v| v.as_str()), Some("awarded"));
+    assert_eq!(res.get("winner_index").and_then(|v| v.as_int()), Some(2));
+    assert_eq!(res.get("price").and_then(|v| v.as_int()), Some(150));
+    assert_eq!(res.get("bid_count").and_then(|v| v.as_int()), Some(3));
+    assert_eq!(
+        res.get("qualifying_count").and_then(|v| v.as_int()),
+        Some(2)
+    );
+
+    let all_below = [
+        parse(br#"{"bid":50}"#).expect("b0"),
+        parse(br#"{"bid":99}"#).expect("b1"),
+    ];
+    let (no_award, _) = compute(
+        Mechanism::AuctionV1,
+        deal_id,
+        &fwd_params,
+        &two_parties,
+        &all_below,
+        &[None, None],
+    )
+    .expect("forward no_award");
+    assert_eq!(
+        no_award.get("outcome").and_then(|v| v.as_str()),
+        Some("no_award")
+    );
+    assert_eq!(
+        no_award.get("qualifying_count").and_then(|v| v.as_int()),
+        Some(0)
+    );
+    assert_eq!(no_award.get("bid_count").and_then(|v| v.as_int()), Some(2));
+    assert!(matches!(no_award.get("winner"), Some(CanonValue::Null)));
+    assert!(matches!(no_award.get("price"), Some(CanonValue::Null)));
+
+    let u_params = parse(br#"{"unit":"USD"}"#).expect("u");
+    for b in [0, MAX_BID] {
+        let s_in = [
+            CanonValue::object(vec![CanonField::new("bound", CanonValue::int(b))]),
+            CanonValue::object(vec![CanonField::new("bound", CanonValue::int(b))]),
+        ];
+        let (s_res, _) = compute(
+            Mechanism::SettleV1,
+            deal_id,
+            &u_params,
+            &two_parties,
+            &s_in,
+            &[None, None],
+        )
+        .expect("settle boundary");
+        assert_eq!(s_res.get("price").and_then(|v| v.as_int()), Some(b));
+
+        let a_p = CanonValue::object(vec![
+            CanonField::new("direction", CanonValue::string("reverse")),
+            CanonField::new("unit", CanonValue::string("USD")),
+            CanonField::new("bound", CanonValue::int(b)),
+        ]);
+        let a_in = [
+            CanonValue::object(vec![CanonField::new("bid", CanonValue::int(b))]),
+            CanonValue::object(vec![CanonField::new("bid", CanonValue::int(b))]),
+        ];
+        let (a_res, _) = compute(
+            Mechanism::AuctionV1,
+            deal_id,
+            &a_p,
+            &two_parties,
+            &a_in,
+            &[None, None],
+        )
+        .expect("auction boundary");
+        assert_eq!(a_res.get("price").and_then(|v| v.as_int()), Some(b));
+    }
+}
+
+#[test]
+fn validate_params_normalization_jcs() {
+    let two = validate_parties(
+        Mechanism::AuctionV1,
+        parse(br#"[{"label":"a"},{"label":"b"}]"#)
+            .expect("p")
+            .as_array()
+            .expect("a"),
+    )
+    .expect("two");
+
+    let a_norm = validate_params(
+        Mechanism::AuctionV1,
+        &two,
+        &parse(br#"{"direction":"forward","unit":"USD","bound":500,"item":"widget"}"#).expect("a"),
+    )
+    .expect("a_norm");
+    assert_eq!(
+        String::from_utf8(a_norm.to_jcs()).expect("utf8"),
+        r#"{"bound":500,"direction":"forward","item":"widget","min_commits":2,"unit":"USD"}"#
+    );
+
+    let s_parties = validate_parties(
+        Mechanism::SettleV1,
+        parse(br#"[{"label":"buyer","role":"buyer"},{"label":"seller","role":"seller"}]"#)
+            .expect("p")
+            .as_array()
+            .expect("a"),
+    )
+    .expect("s_parties");
+    let s_norm = validate_params(
+        Mechanism::SettleV1,
+        &s_parties,
+        &parse(br#"{"unit":"USD","item":"escrow"}"#).expect("s"),
+    )
+    .expect("s_norm");
+    assert_eq!(
+        String::from_utf8(s_norm.to_jcs()).expect("utf8"),
+        r#"{"item":"escrow","unit":"USD"}"#
+    );
+
+    let f_parties = validate_parties(
+        Mechanism::FlipV1,
+        parse(r#"[{"label":"zoe"},{"label":"élan"},{"label":"amy"}]"#.as_bytes())
+            .expect("p")
+            .as_array()
+            .expect("a"),
+    )
+    .expect("f_parties");
+    let f_norm = validate_params(
+        Mechanism::FlipV1,
+        &f_parties,
+        &parse(br#"{}"#).expect("empty"),
+    )
+    .expect("f_norm");
+    assert_eq!(
+        String::from_utf8(f_norm.to_jcs()).expect("utf8"),
+        r#"{"candidates":["amy","zoe","élan"],"pick":1}"#
+    );
+}
+
+#[test]
+fn validate_parties_boundaries() {
+    let one = parse(br#"[{"label":"a"}]"#).expect("one");
+    let three = parse(br#"[{"label":"a"},{"label":"b"},{"label":"c"}]"#).expect("three");
+    let sixty_five: Vec<CanonValue> = (0..65)
+        .map(|i| {
+            CanonValue::object(vec![CanonField::new(
+                "label",
+                CanonValue::string(format!("p{i}")),
+            )])
+        })
+        .collect();
+
+    for mech in [Mechanism::AuctionV1, Mechanism::SettleV1, Mechanism::FlipV1] {
+        assert_eq!(
+            validate_parties(mech, one.as_array().expect("a")).err(),
+            Some(EngineError::InvalidParams)
+        );
+    }
+    assert_eq!(
+        validate_parties(Mechanism::SettleV1, three.as_array().expect("a")).err(),
+        Some(EngineError::InvalidParams)
+    );
+    for mech in [Mechanism::AuctionV1, Mechanism::FlipV1] {
+        assert_eq!(
+            validate_parties(mech, &sixty_five).err(),
+            Some(EngineError::InvalidParams)
+        );
+    }
+
+    let missing_role = parse(br#"[{"label":"a"},{"label":"b"}]"#).expect("mr");
+    let bad_role =
+        parse(br#"[{"label":"a","role":"arbiter"},{"label":"b","role":"seller"}]"#).expect("br");
+    for raw in [missing_role, bad_role] {
+        assert_eq!(
+            validate_parties(Mechanism::SettleV1, raw.as_array().expect("a")).err(),
+            Some(EngineError::RoleNotAllowed)
+        );
+    }
+
+    let too_long = "a".repeat(65);
+    for bad in ["", "   ", " a", too_long.as_str(), "a\nb", "a\u{202e}b"] {
+        let arr = vec![
+            CanonValue::object(vec![CanonField::new("label", CanonValue::string(bad))]),
+            CanonValue::object(vec![CanonField::new("label", CanonValue::string("ok"))]),
+        ];
+        assert_eq!(
+            validate_parties(Mechanism::AuctionV1, &arr).err(),
+            Some(EngineError::InvalidParams)
+        );
+    }
+}
+
+#[test]
+fn min_commits_of_and_commitment() {
+    assert_eq!(
+        min_commits_of(
+            Mechanism::AuctionV1,
+            &parse(br#"{"min_commits":3}"#).expect("mc3"),
+            4
+        ),
+        3
+    );
+    assert_eq!(
+        min_commits_of(Mechanism::AuctionV1, &parse(br#"{}"#).expect("e"), 4),
+        2
+    );
+    assert_eq!(
+        min_commits_of(Mechanism::AuctionV1, &parse(br#"{}"#).expect("e"), 1),
+        1
+    );
+    assert_eq!(
+        min_commits_of(
+            Mechanism::AuctionV1,
+            &parse(br#"{"min_commits":0}"#).expect("mc0"),
+            4
+        ),
+        2
+    );
+    assert_eq!(
+        min_commits_of(
+            Mechanism::AuctionV1,
+            &parse(br#"{"min_commits":5}"#).expect("mc5"),
+            4
+        ),
+        2
+    );
+    assert_eq!(
+        min_commits_of(
+            Mechanism::SettleV1,
+            &parse(br#"{"min_commits":1}"#).expect("s"),
+            2
+        ),
+        2
+    );
+    assert_eq!(
+        min_commits_of(
+            Mechanism::FlipV1,
+            &parse(br#"{"min_commits":2}"#).expect("f"),
+            5
+        ),
+        5
+    );
+
+    let flip_in = CanonValue::object(vec![CanonField::new(
+        "nonce",
+        CanonValue::string("11".repeat(32)),
+    )]);
+    assert_eq!(
+        commitment(&flip_in, &"bb".repeat(32)).expect("commit"),
+        "sha256:1b577ba35be69350195f6b13cd9e8f42050dc0b7590d62efb6af9ec1473877be"
+    );
+    for bad_salt in ["aa".repeat(15), "aa".repeat(65), "AA".repeat(32)] {
+        assert_eq!(
+            commitment(&flip_in, &bad_salt).err(),
+            Some(EngineError::InvalidSalt)
+        );
+    }
+}
+
+#[test]
+fn duplicate_keys_and_deal_id_guards() {
+    let deal_id = "d_0000000000000000000000000000000000000000000000000000000000000005";
+    let two_parties = vec![test_party(0, "a", "11"), test_party(1, "b", "22")];
+
+    let dup_party_arr = vec![
+        CanonValue::object(vec![
+            CanonField::new("label", CanonValue::string("a")),
+            CanonField::new("label", CanonValue::string("b")),
+        ]),
+        CanonValue::object(vec![CanonField::new("label", CanonValue::string("c"))]),
+    ];
+    assert_eq!(
+        validate_parties(Mechanism::AuctionV1, &dup_party_arr).err(),
+        Some(EngineError::InvalidParams)
+    );
+
+    let specs = validate_parties(
+        Mechanism::AuctionV1,
+        parse(br#"[{"label":"a"},{"label":"b"}]"#)
+            .expect("p")
+            .as_array()
+            .expect("a"),
+    )
+    .expect("specs");
+    let dup_params = CanonValue::object(vec![
+        CanonField::new("unit", CanonValue::string("USD")),
+        CanonField::new("unit", CanonValue::string("EUR")),
+    ]);
+    assert_eq!(
+        validate_params(Mechanism::SettleV1, &specs, &dup_params).err(),
+        Some(EngineError::InvalidParams)
+    );
+    let dup_input = CanonValue::object(vec![
+        CanonField::new("bid", CanonValue::int(10)),
+        CanonField::new("bid", CanonValue::int(20)),
+    ]);
+    assert_eq!(
+        validate_input(Mechanism::AuctionV1, &dup_input).err(),
+        Some(EngineError::InvalidInput)
+    );
+
+    let settle_ok_inputs = [
+        CanonValue::object(vec![CanonField::new("bound", CanonValue::int(10))]),
+        CanonValue::object(vec![CanonField::new("bound", CanonValue::int(5))]),
+    ];
+    assert_compute_err(
+        Mechanism::SettleV1,
+        deal_id,
+        &dup_params,
+        &two_parties,
+        &settle_ok_inputs,
+        &[None, None],
+        EngineError::InvalidParams,
+    );
+    assert_compute_err(
+        Mechanism::AuctionV1,
+        deal_id,
+        &parse(br#"{"direction":"reverse","unit":"USD"}"#).expect("p"),
+        &two_parties,
+        &[dup_input, parse(br#"{"bid":10}"#).expect("b")],
+        &[None, None],
+        EngineError::InvalidInput,
+    );
+
+    let n32 = "11".repeat(32);
+    let u_params = parse(br#"{"unit":"USD"}"#).expect("u");
+    for bad_id in [
+        "0000000000000000000000000000000000000000000000000000000000000005",
+        "d_1234",
+        &format!("d_{}", "AA".repeat(32)),
+    ] {
+        assert_compute_err(
+            Mechanism::SettleV1,
+            bad_id,
+            &u_params,
+            &two_parties,
+            &settle_ok_inputs,
+            &[None, None],
+            EngineError::InvalidInput,
+        );
+        assert_eq!(
+            flip_entropy(bad_id, &[n32.as_str()]).err(),
+            Some(EngineError::InvalidInput)
+        );
+    }
+
+    let too_many_nonces = vec![n32.as_str(); 65];
+    assert_eq!(
+        flip_entropy(deal_id, &too_many_nonces).err(),
+        Some(EngineError::InvalidInput)
+    );
+    let oversized_nonce = "aa".repeat(65);
+    assert_eq!(
+        flip_entropy(deal_id, &[oversized_nonce.as_str()]).err(),
+        Some(EngineError::InvalidInput)
+    );
 }
