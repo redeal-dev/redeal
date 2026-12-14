@@ -21,3 +21,7 @@ th, td { border: 1px solid #999; padding: 0.3rem 0.6rem; text-align: left; word-
 .notice { background: #eef4ff; border: 1px solid #9db8e8; padding: 0.6rem; }
 .secret { background: #fdecec; border: 1px solid #d66; padding: 0.6rem; font-weight: 600; }
 .muted { color: #444; }
+.link-input { width: 38rem; max-width: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.ttl-presets, .row-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin: 0.4rem 0; }
+.ttl-presets button, .row-actions button { margin: 0; }
+[hidden] { display: none; }

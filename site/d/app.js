@@ -12,11 +12,16 @@ import {
   utf8Bytes,
   commitmentOf,
 } from '../jcs-bigint.js'
+import { renderCreate } from './create.js'
 
 const root = document.getElementById('app')
 const remember = document.getElementById('remember')
+const rememberRow = document.getElementById('remember-row')
 const segs = location.pathname.split('/').filter(Boolean)
-const dealId = segs.length > 1 ? segs[segs.length - 1] : ''
+const dealId =
+  segs.length > 1 && !(segs.length === 2 && segs[1] === 'index.html')
+    ? segs[segs.length - 1]
+    : ''
 const MAX_BID = 4611686018427387903n
 
 let timer = null
@@ -188,7 +193,8 @@ function wipeEntry(entry) {
   if (remember) remember.checked = false
 }
 
-if (remember) {
+function attachRemember() {
+  if (!remember) return
   remember.addEventListener('change', () => {
     const entry = readEntry()
     if (!entry) return
@@ -208,7 +214,6 @@ if (remember) {
 }
 
 function handleFragment() {
-  if (!dealId) return
   const hash = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash
   if (!hash) return
   let entry = null
@@ -287,9 +292,12 @@ function deadlinesBox(deal) {
 
 function partiesList(deal) {
   const list = el('ul')
+  const yi = num(deal, 'your_party_index')
   for (const party of arrVal(deal, 'parties')) {
     if (!(party instanceof Map)) continue
-    const bits = ['#' + num(party, 'index'), str(party, 'label') || '']
+    const idx = num(party, 'index')
+    const label = (str(party, 'label') || '') + (yi != null && idx === yi ? ' (you)' : '')
+    const bits = ['#' + idx, label]
     if (str(party, 'role')) bits.push('role ' + str(party, 'role'))
     bits.push('committed ' + (get(party, 'committed') === true ? 'yes' : 'no'))
     bits.push('revealed ' + (get(party, 'revealed') === true ? 'yes' : 'no'))
@@ -297,6 +305,14 @@ function partiesList(deal) {
     list.append(el('li', bits.join(', ')))
   }
   return list
+}
+
+async function sha256File(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (crypto.subtle) {
+    return hexEncode(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
+  }
+  return sha256Hex(bytes)
 }
 
 function scaleOf(unit) {
@@ -356,6 +372,7 @@ function renderGate(message) {
   tickSeq++
   gateMode = true
   clearTimeout(timer)
+  document.title = 'Redeal deal'
   clear()
   const err = para(message || '', 'error')
   err.id = 'gate-error'
@@ -630,6 +647,7 @@ function renderSeal(deal, entry) {
   const yi = num(deal, 'your_party_index')
   const parties = arrVal(deal, 'parties')
   const party = yi != null && parties[yi] instanceof Map ? parties[yi] : null
+  if (party && str(party, 'label')) addDetail('Your party: ' + str(party, 'label'))
   if (party && str(party, 'role')) addDetail('Your role: ' + str(party, 'role'))
   if (mechanism === 'flip.v1') {
     const cands = arrVal(params, 'candidates').filter((c) => typeof c === 'string')
@@ -654,10 +672,7 @@ function renderSeal(deal, entry) {
     const chosen = sow.files && sow.files[0]
     if (!chosen) return
     try {
-      const bytes = new Uint8Array(await chosen.arrayBuffer())
-      const hex = crypto.subtle
-        ? hexEncode(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
-        : sha256Hex(bytes)
+      const hex = await sha256File(chosen)
       const t = str(deal, 'terms_hash')
       const ok = 'sha256:' + hex === t
       const tag = t ? (ok ? ' (matches terms_hash)' : ' (no match)') : ''
@@ -803,12 +818,6 @@ async function tick(depth) {
   const dep = depth || 0
   clearTimeout(timer)
   if (gateMode) return
-  if (!dealId) {
-    clear()
-    if (remember) remember.disabled = true
-    root.append(para('This page URL is missing a deal id. Open a deal link like /d/DEAL_ID.'))
-    return
-  }
   const first = readEntry()
   if (!first || !str(first, 'token')) {
     renderGate()
@@ -860,14 +869,21 @@ async function tick(depth) {
   if (serverNow != null) skewSec = serverNow - Math.floor(Date.now() / 1000)
   const entry = readEntry() || first
   const state = str(data, 'state') || ''
-  if (['CERTIFIED', 'VOID', 'EXPIRED', 'CANCELLED'].includes(state)) {
-    renderTerminal(data, entry)
-    return
-  }
   const token = str(entry, 'token') || ''
   const yi = num(data, 'your_party_index')
   const parties = arrVal(data, 'parties')
   const party = yi != null && parties[yi] instanceof Map ? parties[yi] : null
+  if (token.startsWith('ct_')) {
+    document.title = 'Creator monitor — Redeal'
+  } else if (party && str(party, 'label')) {
+    document.title = str(party, 'label') + ' — Redeal'
+  } else {
+    document.title = 'Redeal deal'
+  }
+  if (['CERTIFIED', 'VOID', 'EXPIRED', 'CANCELLED'].includes(state)) {
+    renderTerminal(data, entry)
+    return
+  }
   const committed = party ? get(party, 'committed') === true : false
   const revealed = party ? get(party, 'revealed') === true : false
   if (token.startsWith('ct_')) {
@@ -947,6 +963,40 @@ async function tick(depth) {
   schedule(undefined, 0)
 }
 
-handleFragment()
-syncRemember()
-tick()
+if (!dealId) {
+  if (rememberRow) rememberRow.hidden = true
+  if (remember) remember.disabled = true
+  let strippedSecret = false
+  if (/^#(it_|ct_|r=)/.test(location.hash)) {
+    strippedSecret = true
+    try {
+      history.replaceState(null, '', location.pathname)
+    } catch {
+      strippedSecret = true
+    }
+  }
+  document.title = 'Create a deal — Redeal'
+  const heading = document.querySelector('h1')
+  if (heading) heading.textContent = 'Create a deal'
+  const ui = {
+    el,
+    para,
+    btn,
+    labeled,
+    scaleOf,
+    fmtUnits,
+    parseDecimal,
+    apiErrText,
+    downloadText,
+    sha256File,
+    str,
+    num,
+    arrVal,
+  }
+  renderCreate(root, ui, { strippedSecret })
+} else {
+  attachRemember()
+  handleFragment()
+  syncRemember()
+  tick()
+}

@@ -5,6 +5,7 @@ If Playwright browsers are unavailable in the environment this file
 cannot execute; fail loudly rather than skipping quietly.
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -171,5 +172,256 @@ def test_browser_cert_page(stack):
         page.get_by_role("button", name="Cancel Deal").click()
         expect_text(page, "Deal cancelled")
         assert page.evaluate("localStorage.length") == 0
+        browser.close()
+    assert not errors
+
+
+def _attach_err_listeners(page, errors):
+    page.on("console", lambda m: errors.append(m.text)
+            if m.type == "error" else None)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+
+
+def test_browser_create_routing_and_validation(stack, tmp_path):
+    pw = pytest.importorskip("playwright.sync_api")
+    _backend, client, harness = stack
+    errors = []
+
+    with pw.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        ctx = browser.new_context()
+        page = ctx.new_page()
+        _attach_err_listeners(page, errors)
+
+        # Scenario 1: /d/, /d, /d/index.html enter Create-a-Deal mode.
+        for path in ("/d/", "/d", "/d/index.html"):
+            page.goto(f"{harness.base}{path}")
+            page.wait_for_selector("#create-form")
+            assert page.is_hidden("#remember-row")
+            assert page.is_disabled("#remember")
+
+        # Truncated secret fragment is stripped with warning and zero storage.
+        page.goto(f"{harness.base}/d/#it_{'a' * 64}")
+        page.wait_for_selector("#create-form")
+        assert page.evaluate("location.hash") == ""
+        expect_text(page, "missing a deal ID")
+        assert page.evaluate("sessionStorage.length") == 0
+        assert page.evaluate("localStorage.length") == 0
+
+        # Existing deal URL keeps #remember visible.
+        deal = client.create_deal(
+            "auction.v1", [{"label": "a"}, {"label": "b"}],
+            {"direction": "reverse", "unit": "USD"}, 300, 300)
+        page.goto(f"{harness.base}/d/{deal.deal_id}")
+        page.wait_for_selector("#token-input")
+        assert page.is_visible("#remember-row")
+        assert not page.is_disabled("#remember")
+
+        # Scenario 2: client-side validation rejects invalid inputs (0 POSTs).
+        page.goto(f"{harness.base}/d/")
+        page.wait_for_selector("#create-form")
+        deal_posts = []
+        page.on("request", lambda r: deal_posts.append(r.url)
+                if r.method == "POST" and "/v1/deals" in r.url else None)
+
+        page.fill("#parties", "dup\ndup")
+        page.click("#create-submit")
+        expect_text(page, "Duplicate party label")
+
+        page.fill("#parties", "vendor_a\nvendor_b")
+        page.fill("#commit-ttl", "9")
+        page.click("#create-submit")
+        expect_text(page, "at least 10 seconds")
+
+        page.fill("#commit-ttl", "7776000")
+        page.fill("#reveal-ttl", "30")
+        page.click("#create-submit")
+        expect_text(page, "must not exceed 7776000")
+
+        page.get_by_role("button", name="10m / 1h").click()
+        page.fill("#unit", "USD")
+        page.fill("#bound", "12.34")
+        expect_text(page, "Invalid: no decimal part")
+        page.click("#create-submit")
+        expect_text(page, "Bound: no decimal part")
+
+        page.fill("#bound", "")
+        page.fill("#min-commits", "abc")
+        page.click("#create-submit")
+        expect_text(page, "Min commits must be an integer")
+        assert not deal_posts
+
+        # Scenario 3: dynamic bound label/preview + local terms file hashing.
+        page.fill("#min-commits", "")
+        page.fill("#unit", "USD_CENTS")
+        page.fill("#bound", "5000.00")
+        expect_text(page, "Max qualifying bid / bound")
+        expect_text(page, "5000.00 USD_CENTS (500000)")
+        page.select_option("#direction", "forward")
+        expect_text(page, "Min qualifying bid / bound")
+        page.fill("#unit", "USD")
+        page.fill("#bound", "4611686018427387903")
+        expect_text(page, "4611686018427387903 USD")
+
+        terms_file = tmp_path / "terms.txt"
+        terms_file.write_bytes(b"redeal-terms-v2")
+        want_hash = "sha256:" + hashlib.sha256(b"redeal-terms-v2").hexdigest()
+        page.locator("summary", has_text="Optional metadata").click()
+        page.set_input_files("#terms-file", str(terms_file))
+        expect_text(page, "SHA-256 computed locally.")
+        assert page.input_value("#terms-hash") == want_hash
+        browser.close()
+    assert not errors
+
+
+def test_browser_create_auction_roundtrip_and_mechanisms(stack):
+    pw = pytest.importorskip("playwright.sync_api")
+    _backend, client, harness = stack
+    errors = []
+
+    with pw.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        ctx = browser.new_context()
+        ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+        page = ctx.new_page()
+        _attach_err_listeners(page, errors)
+
+        # Scenario 4: full 2-tab auction.v1 round-trip from /d/.
+        page.goto(f"{harness.base}/d/")
+        page.wait_for_selector("#create-form")
+        page.fill("#bound", "5000.00")
+        page.fill("#min-commits", "2")
+        page.fill("#item", "Q4 audit")
+        page.locator("summary", has_text="Optional metadata").click()
+        page.fill("#external-ref", "rfq-e2e")
+        page.click("#create-submit")
+        page.wait_for_selector("#creator-link")
+        assert page.evaluate("localStorage.length") == 0
+        assert page.evaluate("sessionStorage.length") == 0
+
+        with page.expect_download() as dl_info:
+            page.get_by_role("button", name="Download deal.json").click()
+        dl_path = dl_info.value.path()
+        with open(dl_path, encoding="utf-8") as fh:
+            dl_obj = json.loads(fh.read())
+        assert dl_obj["mechanism"] == "auction.v1"
+        assert dl_obj["params"]["bound"] == 500000
+        assert dl_obj["params"]["min_commits"] == 2
+        assert dl_obj["external_ref"] == "rfq-e2e"
+        assert len(dl_obj["parties"]) == 2
+
+        # Copy button feedback.
+        page.locator("#creator-link ~ .row-actions button").click()
+        expect_text(page, "Copied.")
+
+        creator_url = page.input_value("#creator-link")
+        party0_url = page.input_value("#party-link-0")
+        party1_url = page.input_value("#party-link-1")
+
+        # Open creator monitor and both party invite links in separate tabs.
+        c_page = ctx.new_page()
+        _attach_err_listeners(c_page, errors)
+        c_page.goto(creator_url)
+        expect_text(c_page, "Creator monitor")
+        assert c_page.title() == "Creator monitor \u2014 Redeal"
+
+        p0 = ctx.new_page()
+        _attach_err_listeners(p0, errors)
+        p0.goto(party0_url)
+        p0.wait_for_selector("#amount-input")
+        expect_text(p0, "Your party: vendor_a")
+        expect_text(p0, "#0, vendor_a (you)")
+        assert p0.title() == "vendor_a \u2014 Redeal"
+
+        p1 = ctx.new_page()
+        _attach_err_listeners(p1, errors)
+        p1.goto(party1_url)
+        p1.wait_for_selector("#amount-input")
+        expect_text(p1, "Your party: vendor_b")
+        expect_text(p1, "#1, vendor_b (you)")
+        assert p1.title() == "vendor_b \u2014 Redeal"
+
+        p0.fill("#amount-input", "3800.00")
+        p0.get_by_role("button", name="Seal").click()
+        p0.wait_for_selector("#reveal-link")
+
+        p1.fill("#amount-input", "4200.00")
+        p1.get_by_role("button", name="Seal").click()
+        expect_text(p1, "Deal certified")
+        expect_text(p0, "Deal certified")
+        expect_text(c_page, "Deal certified")
+
+        cert_href = p0.locator("a", has_text="View certificate").get_attribute("href")
+        p0.goto(harness.base + cert_href)
+        expect_text(p0, "VERIFIED")
+        c_page.close()
+        p0.close()
+        p1.close()
+
+        # 2-step Create another deal flow.
+        page.get_by_role("button", name="Create another deal").click()
+        page.get_by_role("button", name="Keep links").click()
+        assert page.is_visible("#creator-link")
+        page.get_by_role("button", name="Create another deal").click()
+        page.get_by_role("button", name="Confirm new deal").click()
+        page.wait_for_selector("#create-form")
+        assert page.evaluate("localStorage.length") == 0
+        assert page.evaluate("sessionStorage.length") == 0
+
+        # Scenario 5: settle.v1, flip.v1, and 2^62 - 1 BigInt round-trip.
+        page.select_option("#mechanism", "settle.v1")
+        page.fill("#buyer-label", "acme")
+        page.fill("#seller-label", "globex")
+        page.click("#create-submit")
+        page.wait_for_selector("#party-link-0")
+        expect_text(page, "#0 acme (buyer)")
+        expect_text(page, "#1 globex (seller)")
+
+        page.get_by_role("button", name="Create another deal").click()
+        page.get_by_role("button", name="Confirm new deal").click()
+        page.wait_for_selector("#create-form")
+
+        page.select_option("#mechanism", "flip.v1")
+        page.fill("#candidates", "heads\ntails\nedge")
+        page.fill("#pick", "2")
+        page.click("#create-submit")
+        page.wait_for_selector("#party-link-0")
+        expect_text(page, "Mechanism: flip.v1")
+
+        page.get_by_role("button", name="Create another deal").click()
+        page.get_by_role("button", name="Confirm new deal").click()
+        page.wait_for_selector("#create-form")
+
+        page.fill("#unit", "USD")
+        page.fill("#bound", "4611686018427387903")
+        page.click("#create-submit")
+        page.wait_for_selector("#party-link-0")
+        big_p0 = page.input_value("#party-link-0")
+        big_p1 = page.input_value("#party-link-1")
+
+        t0 = ctx.new_page()
+        _attach_err_listeners(t0, errors)
+        t0.goto(big_p0)
+        t0.wait_for_selector("#amount-input")
+        expect_text(t0, "4611686018427387903 USD")
+        t0.fill("#amount-input", "4611686018427387903")
+        t0.get_by_role("button", name="Seal").click()
+        t0.wait_for_selector("#reveal-link")
+
+        t1 = ctx.new_page()
+        _attach_err_listeners(t1, errors)
+        t1.goto(big_p1)
+        t1.wait_for_selector("#amount-input")
+        t1.fill("#amount-input", "4611686018427387900")
+        t1.get_by_role("button", name="Seal").click()
+        expect_text(t1, "Deal certified")
+        cert_id = t1.locator("a", has_text="View certificate").get_attribute("href")
+        t1.goto(harness.base + cert_id)
+        expect_text(t1, "VERIFIED")
+        cert_raw = client.get_certificate(cert_id.split("/")[-1])
+        assert cert_raw["result"]["bound"] == 4611686018427387903
+        assert cert_raw["result"]["price"] == 4611686018427387900
+        t0.close()
+        t1.close()
         browser.close()
     assert not errors

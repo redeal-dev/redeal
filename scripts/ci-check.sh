@@ -247,7 +247,7 @@ checks = [
     ("engine/src", count_rs(sorted(glob.glob('engine/src/**/*.rs', recursive=True))), 1200),
     ("server/src", count_rs(sorted(glob.glob('server/src/**/*.rs', recursive=True))), 1850),
     ("python/redeal", count_plain(sorted(glob.glob('python/redeal/**/*.py', recursive=True))), 1050),
-    ("site custom JS", count_js([p for p in glob.glob('site/**/*.js', recursive=True) if '/vendor/' not in p]), 2000),
+    ("site custom JS", count_js([p for p in glob.glob('site/**/*.js', recursive=True) if '/vendor/' not in p]), 2700),
 ]
 bad = 0
 for name, n, ceil in checks:
