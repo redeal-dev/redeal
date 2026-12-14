@@ -57,6 +57,15 @@ function eqArr(a, b) {
   return ok && a.every((v, i) => v === b[i])
 }
 
+function hasOnlyKeys(map, allowed) {
+  if (!(map instanceof Map)) return false
+  const set = allowed instanceof Set ? allowed : new Set(allowed)
+  for (const k of map.keys()) {
+    if (!set.has(k)) return false
+  }
+  return true
+}
+
 function cmpUtf8(a, b) {
   const ea = utf8Bytes(a)
   const eb = utf8Bytes(b)
@@ -148,16 +157,22 @@ function checkFlip(cert, result, parties, failures) {
   const pick = num(result, 'pick')
   const pickOk = pick != null && pick >= 1 && candOk && pick <= candidates.length
   if (!pickOk) failures.push('flip pick invalid')
-  if (str(result, 'method') !== 'fisher_yates_sha256' || result.size !== 7) {
+  const flipKeys = ['method', 'winner', 'selected', 'candidates', 'pick', 'entropy', 'reveals']
+  if (
+    !hasOnlyKeys(result, flipKeys) ||
+    str(result, 'method') !== 'fisher_yates_sha256' ||
+    result.size !== 7
+  ) {
     failures.push('flip method/keys invalid')
   }
   const reveals = arrVal(result, 'reveals')
   if (reveals.length !== parties.length) failures.push('flip reveals count mismatch')
   const nonces = []
   let noncesOk = reveals.length === parties.length
+  const revKeys = ['index', 'nonce', 'salt']
   for (let i = 0; i < reveals.length; i++) {
     const rv = reveals[i]
-    if (!(rv instanceof Map) || rv.size !== 3) {
+    if (!hasOnlyKeys(rv, revKeys) || rv.size !== 3) {
       failures.push('reveal invalid at ' + i)
       noncesOk = false
       continue
@@ -231,6 +246,22 @@ function structuralChecks(cert, failures) {
     'flip.v1': ['verifiability', 'commit_reveal_randomness'],
   }
   if (!Object.hasOwn(expected, mech)) failures.push('unknown mechanism')
+  const certKeys = [
+    'cert_version',
+    'cert_id',
+    'deal_id',
+    'outcome',
+    'mechanism',
+    'parties',
+    'result',
+    'properties',
+    'timing',
+    'signature',
+    'terms_hash',
+    'external_ref',
+  ]
+  if (outcome === 'VOID') certKeys.push('void_flakers')
+  if (!hasOnlyKeys(cert, certKeys)) failures.push('unexpected certificate keys')
   const cid = str(cert, 'cert_id')
   const did = str(cert, 'deal_id')
   const validId = (p, v) => Boolean(v && v.startsWith(p) && validHexBytes(v.slice(2), 32, 32))
@@ -273,6 +304,10 @@ function structuralChecks(cert, failures) {
     if (dnb !== undefined && (dnb !== true || mech !== 'auction.v1')) {
       failures.push('did_not_bid invalid')
     }
+    const pKeys = ['index', 'label']
+    if (mech === 'settle.v1') pKeys.push('role')
+    pKeys.push(dnb === true ? 'did_not_bid' : 'commitment')
+    if (!hasOnlyKeys(party, pKeys)) failures.push('unexpected party keys')
     if (dnb === true) {
       if (party.has('commitment')) failures.push('dnb has commitment')
     } else {
@@ -284,10 +319,12 @@ function structuralChecks(cert, failures) {
   }
   const t = get(cert, 'timing')
   const rc = t instanceof Map ? get(t, 'reveals_closed_at') : null
+  const tKeys = ['created_at', 'commits_closed_at', 'computed_at']
+  if (outcome === 'COMPUTED') tKeys.push('reveals_closed_at')
   const ts =
     t instanceof Map ? ['created_at', 'commits_closed_at', 'computed_at'].map((k) => get(t, k)) : []
   const tOk =
-    t instanceof Map &&
+    hasOnlyKeys(t, tKeys) &&
     ts.every((v) => typeof v === 'bigint') &&
     (outcome === 'COMPUTED'
       ? typeof rc === 'bigint' && ts[0] <= ts[1] && ts[1] <= rc && rc <= ts[2]
@@ -296,6 +333,7 @@ function structuralChecks(cert, failures) {
   const result = get(cert, 'result')
   const props = get(cert, 'properties')
   if (outcome === 'VOID') {
+    if (active < 2) failures.push('VOID active parties < 2')
     if (result !== null || !Array.isArray(props) || props.length !== 0) {
       failures.push('VOID fields invalid')
     }
@@ -305,10 +343,13 @@ function structuralChecks(cert, failures) {
       return
     }
     let prev = -1
+    const flakerKeys = ['index', 'label', 'commitment']
     for (const f of fl) {
       const ix = f instanceof Map ? num(f, 'index') : null
       const pt = ix != null ? parties[ix] : null
       if (
+        !hasOnlyKeys(f, flakerKeys) ||
+        f.size !== 3 ||
         ix == null ||
         ix <= prev ||
         !(pt instanceof Map) ||
@@ -335,36 +376,66 @@ function structuralChecks(cert, failures) {
   const unit = str(result, 'unit')
   const mc = num(result, 'min_commits')
   if (mech === 'auction.v1') {
+    const dir = str(result, 'direction')
     const qc = num(result, 'qualifying_count')
+    const hasBound = result.has('bound')
+    const bound = get(result, 'bound')
+    const aucKeys = [
+      'method',
+      'direction',
+      'outcome',
+      'winner',
+      'winner_index',
+      'price',
+      'unit',
+      'min_commits',
+      'bid_count',
+      'qualifying_count',
+      'bound',
+    ]
     if (
+      !hasOnlyKeys(result, aucKeys) ||
       str(result, 'method') !== 'sealed_auction' ||
       !unitOk(unit) ||
-      !['forward', 'reverse'].includes(str(result, 'direction') || '') ||
+      (dir !== 'forward' && dir !== 'reverse') ||
       mc == null ||
       mc < 2 ||
       mc > parties.length ||
+      active < mc ||
       num(result, 'bid_count') !== active ||
       qc == null ||
       qc < 0 ||
       qc > active ||
-      (result.has('bound') && !inBid(get(result, 'bound')))
+      (hasBound && !inBid(bound))
     ) {
       failures.push('auction params invalid')
+    }
+    if (!hasBound && qc !== active) {
+      failures.push('unbounded qualifying_count != bid_count')
     }
     if (resOutcome === 'awarded') {
       const pr = get(result, 'price')
       const wi = num(result, 'winner_index')
       const wp = wi != null ? parties[wi] : null
+      const boundOk =
+        !hasBound || !inBid(bound) || !inBid(pr) || (dir === 'reverse' ? pr <= bound : pr >= bound)
       if (
         !(wp instanceof Map) ||
         get(wp, 'did_not_bid') === true ||
         str(result, 'winner') !== str(wp, 'label') ||
-        !inBid(pr)
+        !inBid(pr) ||
+        qc == null ||
+        qc < 1 ||
+        !boundOk
       ) {
         failures.push('awarded winner/price invalid')
       }
     } else if (resOutcome === 'no_award') {
-      if (['winner', 'winner_index', 'price'].some((k) => get(result, k) !== null)) {
+      if (
+        ['winner', 'winner_index', 'price'].some((k) => get(result, k) !== null) ||
+        qc !== 0 ||
+        !hasBound
+      ) {
         failures.push('no_award invalid')
       }
     } else {
@@ -372,7 +443,12 @@ function structuralChecks(cert, failures) {
     }
   }
   if (mech === 'settle.v1') {
-    if (str(result, 'method') !== 'double_blind_midpoint' || !unitOk(unit)) {
+    const settleKeys = ['method', 'outcome', 'price', 'unit']
+    if (
+      !hasOnlyKeys(result, settleKeys) ||
+      str(result, 'method') !== 'double_blind_midpoint' ||
+      !unitOk(unit)
+    ) {
       failures.push('settle params invalid')
     }
     if (resOutcome === 'settled') {
@@ -405,6 +481,7 @@ function verifyWithKeys(cert, candidates) {
   const seenKeys = new Set()
   const rawKeys = []
   let matched = null
+  let fingerprint = null
   for (const cand of candidates) {
     const pk = cand.pubkey
     if (
@@ -433,6 +510,7 @@ function verifyWithKeys(cert, candidates) {
         try {
           if (ml_dsa65.verify(sig, msg, pk) === true) {
             matched = cand
+            fingerprint = 'sha256:' + hexEncode(sha256Bytes(pk))
             break
           }
         } catch {
@@ -443,17 +521,18 @@ function verifyWithKeys(cert, candidates) {
   }
   if (!matched) failures.push('signature verification failed')
   structuralChecks(cert, failures)
-  return { failures, matched }
+  return { failures, matched, fingerprint }
 }
 
 function outcomeText(cert) {
   const result = get(cert, 'result')
-  if (result === null) return 'Outcome: VOID — No award (no result)'
+  if (result === null) return 'Outcome: VOID — No result'
   if (!(result instanceof Map)) return 'Outcome: ' + (str(cert, 'outcome') || '')
-  const parts = ['Outcome: ' + (str(result, 'outcome') || str(cert, 'outcome') || '')]
+  const resOut = str(result, 'outcome')
+  const parts = ['Outcome: ' + (resOut || str(cert, 'outcome') || '')]
   const winner = get(result, 'winner')
-  if (typeof winner === 'string' || winner === null) {
-    parts.push('Winner: ' + (winner || 'No award'))
+  if (typeof winner === 'string') {
+    parts.push('Winner: ' + winner)
   }
   const selected = arrVal(result, 'selected')
   if (selected.length) parts.push('Selected: ' + selected.join(', '))
@@ -461,8 +540,8 @@ function outcomeText(cert) {
   const unit = str(result, 'unit') || ''
   if (typeof price === 'bigint') {
     parts.push('Price: ' + fmtUnits(price, unit))
-  } else if (price === null) {
-    parts.push(str(result, 'outcome') === 'no_deal' ? 'No deal' : 'No award')
+  } else if (price === null && resOut !== 'no_award' && resOut !== 'no_deal') {
+    parts.push('No price')
   }
   return parts.join('. ')
 }
@@ -543,12 +622,42 @@ function checkerPanel(cert, pfx) {
 
 function renderCert(container, cert, candidates, prefix, withChecker) {
   container.replaceChildren()
-  const { failures, matched } = verifyWithKeys(cert, candidates)
+  const { failures, matched, fingerprint } = verifyWithKeys(cert, candidates)
   const valid = failures.length === 0
   const banner = el('div', '', valid ? 'valid' : 'invalid')
   banner.id = prefix + '-banner'
-  banner.textContent = valid ? 'VERIFIED — signature valid' : 'INVALID — ' + failures.join('; ')
-  const origin = para(matched ? 'Verified with ' + matched.origin + ' pubkey.' : 'No match.')
+  if (!valid) {
+    banner.textContent = 'INVALID — ' + failures.join('; ')
+  } else if (prefix === 'online') {
+    banner.textContent = 'VERIFIED — signature valid (server-supplied key)'
+  } else {
+    banner.textContent = 'VERIFIED — signature valid'
+  }
+  let originText = 'No verifying pubkey matched.'
+  if (matched && valid && prefix === 'online') {
+    originText =
+      'Key fetched from this server (origin: ' +
+      matched.origin +
+      ', fingerprint: ' +
+      fingerprint +
+      '). Compare this fingerprint against an out-of-band source or verify offline below ' +
+      'with a pinned public key.'
+  } else if (matched && valid) {
+    originText =
+      'Verified with ' + matched.origin + ' pubkey (fingerprint: ' + fingerprint + ').'
+  } else if (matched) {
+    const src =
+      prefix === 'online'
+        ? 'server-supplied key (origin: ' + matched.origin + ', '
+        : matched.origin + ' pubkey ('
+    originText =
+      'Signature matched ' +
+      src +
+      'fingerprint: ' +
+      fingerprint +
+      '), but certificate checks failed.'
+  }
+  const origin = para(originText)
   origin.id = prefix + '-origin'
   origin.className = 'notice'
   container.append(banner, origin, el('h3', 'Certificate'))

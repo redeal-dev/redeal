@@ -5,18 +5,21 @@ If Playwright browsers are unavailable in the environment this file
 cannot execute; fail loudly rather than skipping quietly.
 """
 
+import copy
 import hashlib
 import json
 import os
 import sys
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..", "python")))
 from harness import Harness
 from redeal import RedealClient, verify_certificate
+from redeal.jcs import jcs_bytes
 from test_e2e import LiveServer, pubkeys
 
 
@@ -141,7 +144,11 @@ def test_browser_cert_page(stack):
                 if m.type == "error" else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(f"{harness.base}/c/{cert['cert_id']}")
-        expect_text(page, "VERIFIED")
+        pubkey = client.status()["current_pubkey"]
+        expected_fp = hashlib.sha256(bytes.fromhex(pubkey.split(":")[1])).hexdigest()
+        expect_text(page, "VERIFIED — signature valid (server-supplied key)")
+        expect_text(page, "Key fetched from this server")
+        expect_text(page, f"fingerprint: sha256:{expected_fp}")
         # Commitment checker on /c/{cert_id}: match & mismatch.
         page.fill("#checker-input", json.dumps(r0.input))
         page.fill("#checker-salt", r0.salt)
@@ -155,9 +162,116 @@ def test_browser_cert_page(stack):
         mutated = json.loads(json.dumps(cert))
         mutated["result"]["winner"] = "mallory"
         page.fill("#offline-cert", json.dumps(mutated))
-        page.fill("#offline-pubkey", client.status()["current_pubkey"])
+        page.fill("#offline-pubkey", pubkey)
         page.locator("#offline-panel button", has_text="Verify").click()
         expect_text(page, "INVALID")
+
+        # Offline panel: valid auction baseline + freshly signed impossible auction.v1 certs.
+        key = MLDSA65PrivateKey.from_seed_bytes(bytes(range(32)))
+        test_pubkey = "mldsa65:" + key.public_key().public_bytes_raw().hex()
+        test_fp = hashlib.sha256(bytes.fromhex(test_pubkey.split(":")[1])).hexdigest()
+
+        def sign_payload(payload):
+            body = {k: v for k, v in payload.items() if k != "signature"}
+            sig = key.sign(jcs_bytes(body), context=b"")
+            return dict(body, signature="mldsa65:" + sig.hex())
+
+        base_auction = {
+            "cert_version": "2",
+            "cert_id": "c_" + "12" * 32,
+            "deal_id": "d_" + "34" * 32,
+            "outcome": "COMPUTED",
+            "mechanism": "auction.v1",
+            "parties": [
+                {"index": 0, "label": "alice", "commitment": "sha256:" + "aa" * 32},
+                {"index": 1, "label": "bob", "commitment": "sha256:" + "bb" * 32},
+            ],
+            "result": {
+                "method": "sealed_auction",
+                "direction": "reverse",
+                "outcome": "awarded",
+                "winner": "alice",
+                "winner_index": 0,
+                "price": 400,
+                "unit": "USD",
+                "min_commits": 2,
+                "bid_count": 2,
+                "qualifying_count": 2,
+                "bound": 500,
+            },
+            "properties": ["sealed_bidding"],
+            "timing": {
+                "created_at": 100,
+                "commits_closed_at": 200,
+                "reveals_closed_at": 300,
+                "computed_at": 300,
+            },
+        }
+        page.fill("#offline-pubkey", test_pubkey)
+        page.fill("#offline-cert", json.dumps(sign_payload(base_auction)))
+        page.locator("#offline-panel button", has_text="Verify").click()
+        page.wait_for_function(
+            "() => document.querySelector('#offline-banner')?.innerText === 'VERIFIED — signature valid'"
+        )
+        assert (
+            f"Verified with supplied pubkey (fingerprint: sha256:{test_fp})."
+            in page.locator("#offline-origin").inner_text()
+        )
+
+        bad_bound = copy.deepcopy(base_auction)
+        bad_bound["result"]["price"] = 999999
+
+        bad_no_award = copy.deepcopy(base_auction)
+        bad_no_award["result"].pop("bound")
+        bad_no_award["result"].update(
+            outcome="no_award",
+            winner=None,
+            winner_index=None,
+            price=None,
+            qualifying_count=0,
+        )
+
+        bad_extra_key = copy.deepcopy(base_auction)
+        bad_extra_key["result"]["extra"] = 1
+
+        bad_unbounded = copy.deepcopy(base_auction)
+        bad_unbounded["result"].pop("bound")
+        bad_unbounded["result"]["qualifying_count"] = 1
+
+        bad_void_active = copy.deepcopy(base_auction)
+        bad_void_active["outcome"] = "VOID"
+        bad_void_active["parties"] = [
+            {"index": 0, "label": "alice", "did_not_bid": True},
+            {"index": 1, "label": "bob", "commitment": "sha256:" + "bb" * 32},
+        ]
+        bad_void_active["result"] = None
+        bad_void_active["void_flakers"] = [
+            {"index": 1, "label": "bob", "commitment": "sha256:" + "bb" * 32}
+        ]
+        bad_void_active["properties"] = []
+        bad_void_active["timing"].pop("reveals_closed_at")
+
+        for bad_cert, reason in (
+            (bad_bound, "awarded winner/price invalid"),
+            (bad_no_award, "no_award invalid"),
+            (bad_extra_key, "auction params invalid"),
+            (bad_unbounded, "unbounded qualifying_count != bid_count"),
+            (bad_void_active, "VOID active parties < 2"),
+        ):
+            page.fill("#offline-cert", json.dumps(sign_payload(bad_cert)))
+            page.locator("#offline-panel button", has_text="Verify").click()
+            page.wait_for_function(
+                """(needle) => {
+                    const el = document.querySelector('#offline-banner');
+                    return Boolean(el && el.innerText.includes(needle));
+                }""",
+                arg=reason,
+            )
+            banner_text = page.locator("#offline-banner").inner_text()
+            assert banner_text.startswith("INVALID — "), banner_text
+            origin_text = page.locator("#offline-origin").inner_text()
+            assert "certificate checks failed" in origin_text, origin_text
+            assert "Verified with" not in origin_text, origin_text
 
         # Branch 0 gate + Branch 2 creator Cancel Deal + #remember wipe.
         d_cancel = client.create_deal(
