@@ -1,9 +1,11 @@
-//! SQLite persistence: one `deals` table (spec 2.2) via spawn_blocking.
+//! SQLite persistence: `deals` and `webhook_subs` tables (spec 2.2) via spawn_blocking.
 
 use engine::canon::{hex_encode, parse, CanonField, CanonValue};
 use engine::deal::{Deal, Party};
 use engine::mechanism::Mechanism;
+use engine::zeroize::Zeroizing;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use std::fmt;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 
@@ -32,7 +34,34 @@ CREATE TABLE IF NOT EXISTS deals (\
 CREATE UNIQUE INDEX IF NOT EXISTS idx_deals_cert_id ON deals(cert_id) WHERE cert_id IS NOT NULL;\
 CREATE INDEX IF NOT EXISTS idx_deals_commit_due ON deals(commit_deadline) WHERE state IN ('OPEN','COMMITTING');\
 CREATE INDEX IF NOT EXISTS idx_deals_reveal_due ON deals(reveal_deadline) WHERE state = 'REVEALING';\
-CREATE INDEX IF NOT EXISTS idx_deals_prunable ON deals(prunable_at) WHERE state IN ('CANCELLED','EXPIRED') AND prunable_at IS NOT NULL;";
+CREATE INDEX IF NOT EXISTS idx_deals_prunable ON deals(prunable_at) WHERE state IN ('CANCELLED','EXPIRED') AND prunable_at IS NOT NULL;\
+CREATE TABLE IF NOT EXISTS webhook_subs (\
+    deal_id TEXT NOT NULL,\
+    subscriber_key TEXT NOT NULL,\
+    target_url TEXT NOT NULL,\
+    secret_hex TEXT NOT NULL,\
+    events_json TEXT NOT NULL,\
+    created_at INTEGER NOT NULL,\
+    PRIMARY KEY (deal_id, subscriber_key)\
+);\
+CREATE INDEX IF NOT EXISTS idx_webhook_subs_deal ON webhook_subs(deal_id);";
+
+#[derive(Clone)]
+pub struct WebhookSub {
+    pub target_url: String,
+    pub secret_hex: Zeroizing<String>,
+    pub events_json: String,
+}
+
+impl fmt::Debug for WebhookSub {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebhookSub")
+            .field("target_url", &"<redacted>")
+            .field("secret_hex", &"<redacted>")
+            .field("events_json", &self.events_json)
+            .finish()
+    }
+}
 
 const SELECT_BY_ID: &str = "SELECT deal_id, mechanism, params_json, terms_hash, external_ref, \
     state, created_at, commit_deadline, reveal_deadline, commits_closed_at, reveals_closed_at, \
@@ -169,13 +198,55 @@ pub struct Db {
     inner: Arc<Mutex<Connection>>,
     read: Option<Arc<Mutex<Connection>>>,
     sem: Arc<Semaphore>,
+    wal_fix: Arc<Mutex<Option<String>>>,
 }
+
+#[cfg(unix)]
+fn sync_db_wal_perms(wal_fix: &Mutex<Option<String>>) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(mut wf) = wal_fix.lock() {
+        if let Some(base) = wf.as_ref() {
+            let wal = format!("{base}-wal");
+            let shm = format!("{base}-shm");
+            let wal_ok = std::path::Path::new(&wal).exists();
+            let shm_ok = std::path::Path::new(&shm).exists();
+            if wal_ok {
+                let _ = std::fs::set_permissions(&wal, std::fs::Permissions::from_mode(0o600));
+            }
+            if shm_ok {
+                let _ = std::fs::set_permissions(&shm, std::fs::Permissions::from_mode(0o600));
+            }
+            if wal_ok && shm_ok {
+                wf.take();
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_db_wal_perms(_wal_fix: &Mutex<Option<String>>) {}
 
 impl Db {
     pub fn open(path: &str) -> Result<Db, String> {
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        let real_file = path != ":memory:" && !path.contains("mode=memory");
+        #[cfg(unix)]
+        if real_file {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
         conn.execute_batch(DDL).map_err(|e| e.to_string())?;
-        let read = if path != ":memory:" && !path.contains("mode=memory") {
+        #[cfg(unix)]
+        if real_file {
+            use std::os::unix::fs::PermissionsExt;
+            for suffix in ["", "-wal", "-shm"] {
+                let p = format!("{path}{suffix}");
+                if std::path::Path::new(&p).exists() {
+                    let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
+        let read = if real_file {
             let r = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(|e| e.to_string())?;
             r.execute_batch("PRAGMA busy_timeout = 5000;")
@@ -188,6 +259,7 @@ impl Db {
             inner: Arc::new(Mutex::new(conn)),
             read,
             sem: Arc::new(Semaphore::new(32)),
+            wal_fix: Arc::new(Mutex::new(real_file.then(|| path.to_string()))),
         })
     }
 
@@ -204,12 +276,12 @@ impl Db {
     }
 
     fn load_sync(&self, deal_id: &str) -> Result<Option<Deal>, String> {
-        let conn = self.lock_read();
-        let mut stmt = conn
-            .prepare_cached(SELECT_BY_ID)
-            .map_err(|e| e.to_string())?;
-        let row: Option<DealRow> = stmt
-            .query_row([deal_id], |r| {
+        let row: Option<DealRow> = {
+            let conn = self.lock_read();
+            let mut stmt = conn
+                .prepare_cached(SELECT_BY_ID)
+                .map_err(|e| e.to_string())?;
+            stmt.query_row([deal_id], |r| {
                 Ok((
                     r.get(0)?,
                     r.get(1)?,
@@ -230,19 +302,26 @@ impl Db {
                 ))
             })
             .optional()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+        };
+        sync_db_wal_perms(&self.wal_fix);
         row.map(row_to_deal).transpose()
     }
 
-    async fn spawn_write<F>(&self, f: F) -> Result<(), String>
+    async fn spawn_write<T, F>(&self, f: F) -> Result<T, String>
     where
-        F: FnOnce(&Connection) -> Result<(), String> + Send + 'static,
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, String> + Send + 'static,
     {
         let _permit = self.sem.acquire().await.map_err(|e| e.to_string())?;
         let db = self.clone();
-        tokio::task::spawn_blocking(move || f(&db.lock_write()))
-            .await
-            .map_err(|e| e.to_string())?
+        tokio::task::spawn_blocking(move || {
+            let res = f(&db.lock_write());
+            sync_db_wal_perms(&db.wal_fix);
+            res
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     pub async fn insert(&self, deal: &Deal) -> Result<(), String> {
@@ -293,6 +372,13 @@ impl Db {
     pub async fn delete_prunable(&self, now: i64) -> Result<(), String> {
         self.spawn_write(move |conn| {
             conn.execute(
+                "DELETE FROM webhook_subs WHERE deal_id IN \
+                 (SELECT deal_id FROM deals WHERE state IN ('CANCELLED','EXPIRED') \
+                  AND prunable_at IS NOT NULL AND prunable_at <= ?1)",
+                [now],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
                 "DELETE FROM deals WHERE state IN ('CANCELLED','EXPIRED') \
                  AND prunable_at IS NOT NULL AND prunable_at <= ?1",
                 [now],
@@ -303,20 +389,114 @@ impl Db {
         .await
     }
 
+    pub async fn upsert_webhook_sub(
+        &self,
+        deal_id: &str,
+        subscriber_key: &str,
+        target_url: &str,
+        secret_hex: &str,
+        events_json: &str,
+        created_at: i64,
+    ) -> Result<(), String> {
+        let did = deal_id.to_string();
+        let skey = subscriber_key.to_string();
+        let url = target_url.to_string();
+        let sec = secret_hex.to_string();
+        let ev = events_json.to_string();
+        self.spawn_write(move |conn| {
+            conn.execute(
+                "INSERT INTO webhook_subs (deal_id, subscriber_key, target_url, secret_hex, events_json, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(deal_id, subscriber_key) DO UPDATE SET \
+                 target_url=excluded.target_url, secret_hex=excluded.secret_hex, \
+                 events_json=excluded.events_json, created_at=excluded.created_at",
+                params![did, skey, url, sec, ev, created_at],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn delete_webhook_sub(
+        &self,
+        deal_id: &str,
+        subscriber_key: &str,
+    ) -> Result<bool, String> {
+        let did = deal_id.to_string();
+        let skey = subscriber_key.to_string();
+        self.spawn_write(move |conn| {
+            let n = conn
+                .execute(
+                    "DELETE FROM webhook_subs WHERE deal_id = ?1 AND subscriber_key = ?2",
+                    params![did, skey],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(n > 0)
+        })
+        .await
+    }
+
+    pub async fn delete_deal_webhook_subs(&self, deal_id: &str) -> Result<(), String> {
+        let did = deal_id.to_string();
+        self.spawn_write(move |conn| {
+            conn.execute("DELETE FROM webhook_subs WHERE deal_id = ?1", [did])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn list_webhook_subs(&self, deal_id: &str) -> Result<Vec<WebhookSub>, String> {
+        let _permit = self.sem.acquire().await.map_err(|e| e.to_string())?;
+        let db = self.clone();
+        let did = deal_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            let res = {
+                let conn = db.lock_read();
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT target_url, secret_hex, events_json \
+                         FROM webhook_subs WHERE deal_id = ?1",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([&did], |r| {
+                        Ok(WebhookSub {
+                            target_url: r.get(0)?,
+                            secret_hex: Zeroizing::new(r.get(1)?),
+                            events_json: r.get(2)?,
+                        })
+                    })
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<Result<Vec<WebhookSub>, _>>()
+                    .map_err(|e| e.to_string())
+            };
+            sync_db_wal_perms(&db.wal_fix);
+            res
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
     pub async fn list_due_ids(&self, now: i64) -> Result<Vec<String>, String> {
         let _permit = self.sem.acquire().await.map_err(|e| e.to_string())?;
         let db = self.clone();
         tokio::task::spawn_blocking(move || {
-            let conn = db.lock_read();
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT deal_id FROM deals WHERE state IN ('OPEN','COMMITTING') AND commit_deadline < ?1 \
-                     UNION ALL \
-                     SELECT deal_id FROM deals WHERE state = 'REVEALING' AND reveal_deadline < ?1 LIMIT 1000",
-                )
-                .map_err(|e| e.to_string())?;
-            let rows = stmt.query_map([now], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
-            rows.collect::<Result<Vec<String>, _>>().map_err(|e| e.to_string())
+            let res = {
+                let conn = db.lock_read();
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT deal_id FROM deals WHERE state IN ('OPEN','COMMITTING') AND commit_deadline < ?1 \
+                         UNION ALL \
+                         SELECT deal_id FROM deals WHERE state = 'REVEALING' AND reveal_deadline < ?1 LIMIT 1000",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt.query_map([now], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+                rows.collect::<Result<Vec<String>, _>>().map_err(|e| e.to_string())
+            };
+            sync_db_wal_perms(&db.wal_fix);
+            res
         })
         .await
         .map_err(|e| e.to_string())?
@@ -327,15 +507,19 @@ impl Db {
         let db = self.clone();
         let id = cert_id.to_string();
         tokio::task::spawn_blocking(move || {
-            let conn = db.lock_read();
-            let mut stmt = conn
-                .prepare_cached("SELECT cert_json FROM deals WHERE cert_id = ?1")
-                .map_err(|e| e.to_string())?;
-            let found = stmt
-                .query_row([&id], |r| r.get::<_, Option<String>>(0))
-                .optional()
-                .map_err(|e| e.to_string())?;
-            Ok(found.flatten())
+            let res = {
+                let conn = db.lock_read();
+                let mut stmt = conn
+                    .prepare_cached("SELECT cert_json FROM deals WHERE cert_id = ?1")
+                    .map_err(|e| e.to_string())?;
+                let found = stmt
+                    .query_row([&id], |r| r.get::<_, Option<String>>(0))
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                Ok(found.flatten())
+            };
+            sync_db_wal_perms(&db.wal_fix);
+            res
         })
         .await
         .map_err(|e| e.to_string())?
@@ -425,5 +609,49 @@ mod tests {
         assert!(db.load(&deal.deal_id).await.expect("load").is_some());
         db.delete_prunable(500).await.expect("prune");
         assert!(db.load(&deal.deal_id).await.expect("load").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_query_tightens_shm_perms_on_reopened_db() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("redeal-main-shm-test-{}.db", std::process::id()));
+        let path_s = path.to_string_lossy().to_string();
+        let wal = format!("{path_s}-wal");
+        let shm = format!("{path_s}-shm");
+        for f in [&path_s, &wal, &shm] {
+            let _ = std::fs::remove_file(f);
+        }
+
+        // Seed schema cleanly, then remove -wal/-shm before reopening.
+        drop(Db::open(&path_s).expect("seed open"));
+        let _ = std::fs::remove_file(&wal);
+        let _ = std::fs::remove_file(&shm);
+
+        let db = Db::open(&path_s).expect("reopen");
+        assert!(db.list_due_ids(0).await.expect("read query").is_empty());
+
+        for f in [&path_s, &wal, &shm] {
+            if std::path::Path::new(f).exists() {
+                let mode = std::fs::metadata(f).expect("meta").permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "wrong mode on {f}");
+            }
+        }
+
+        let sub = WebhookSub {
+            target_url: "https://hooks.example.com/secret?t=tok".to_string(),
+            secret_hex: Zeroizing::new("secret_deadbeef".to_string()),
+            events_json: "[\"CLOSED\"]".to_string(),
+        };
+        let dbg = format!("{sub:?}");
+        assert!(!dbg.contains("hooks.example.com"));
+        assert!(!dbg.contains("secret_deadbeef"));
+
+        drop(db);
+        for f in [&path_s, &wal, &shm] {
+            let _ = std::fs::remove_file(f);
+        }
     }
 }

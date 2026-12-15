@@ -702,3 +702,199 @@ fn error_catalog() {
     let _ = std::fs::remove_file(&legacy_db);
     assert!(got_legacy, "legacy server never became ready");
 }
+
+fn send_method(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&[u8]>,
+) -> (u16, Vec<u8>) {
+    let mut h: Vec<(String, String)> = Vec::new();
+    if let Some(t) = token {
+        h.push(("Authorization".into(), auth(t)));
+    }
+    if body.is_some() {
+        h.push(("Content-Type".into(), "application/json".into()));
+    }
+    let refs: Vec<(&str, &str)> = h.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let (s, _, b) = http(port, method, path, &refs, body.unwrap_or(&[]));
+    (s, b)
+}
+
+#[test]
+fn long_poll_and_webhooks_e2e() {
+    let srv = start("lp");
+    let body = r#"{"mechanism":"auction.v1","parties":[{"label":"a"},{"label":"b"}],"params":{"direction":"reverse","unit":"USD_CENTS"},"commit_ttl_s":600,"reveal_ttl_s":600}"#;
+    let c = create(srv.port, body);
+
+    // Invalid long-poll query parameters -> 400 INVALID_PARAMS.
+    for q in [
+        "after_state=OPEN",
+        "wait_s=5",
+        "after_state=BOGUS&wait_s=5",
+        "after_state=OPEN&wait_s=0",
+        "after_state=OPEN&wait_s=26",
+        "after_state=OPEN&wait_s=5&extra=1",
+    ] {
+        let (st, b) = get_with_token(
+            srv.port,
+            &format!("/v1/deals/{}?{q}", c.deal_id),
+            &c.invites[0],
+        );
+        assert_eq!(st, 400, "query {q}");
+        assert_eq!(jerr(&b), "INVALID_PARAMS");
+    }
+
+    // State mismatch returns immediately with zero delay.
+    let t0 = Instant::now();
+    let (st, b) = get_with_token(
+        srv.port,
+        &format!("/v1/deals/{}?after_state=COMMITTING&wait_s=10", c.deal_id),
+        &c.invites[0],
+    );
+    assert_eq!(st, 200);
+    assert_eq!(js(&jparse(&b), "state"), "OPEN");
+    assert!(t0.elapsed() < Duration::from_secs(2));
+
+    // Concurrent long-poll wakes immediately when counterparty commits.
+    let port = srv.port;
+    let did = c.deal_id.clone();
+    let tok0 = c.invites[0].clone();
+    let waiter = std::thread::spawn(move || {
+        let start_t = Instant::now();
+        let (s, rb) = get_with_token(
+            port,
+            &format!("/v1/deals/{did}?after_state=OPEN&wait_s=15"),
+            &tok0,
+        );
+        (s, rb, start_t.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(120));
+    let cm0 = commitment(&parse(br#"{"bid":100}"#).expect("b"), &"aa".repeat(32)).expect("cm");
+    let (cs, _) = commit(srv.port, &c.deal_id, &c.invites[0], &cm0);
+    assert_eq!(cs, 200);
+    let (ws, wb, welapsed) = waiter.join().expect("join waiter");
+    assert_eq!(ws, 200);
+    assert_eq!(js(&jparse(&wb), "state"), "COMMITTING");
+    assert!(welapsed < Duration::from_secs(3), "woke in {welapsed:?}");
+
+    // Server started without --outbox-db returns 503 WEBHOOKS_DISABLED.
+    let (ws_dis, wb_dis) = send_method(
+        srv.port,
+        "PUT",
+        &format!("/v1/deals/{}/webhook", c.deal_id),
+        Some(&c.creator_token),
+        Some(br#"{"url":"https://hooks.example.com/cb"}"#),
+    );
+    assert_eq!(ws_dis, 503);
+    assert_eq!(jerr(&wb_dis), "WEBHOOKS_DISABLED");
+
+    // Start server with --outbox-db and --allow-loopback-webhooks and verify full lifecycle.
+    let wh_port = TcpListener::bind("127.0.0.1:0")
+        .expect("b")
+        .local_addr()
+        .expect("a")
+        .port();
+    let base = std::env::temp_dir().join(format!("redeal-wh-{}-{}", std::process::id(), wh_port));
+    let db_p = base.with_extension("db");
+    let outbox_p = base.with_extension("outbox.db");
+    let mut wh_child = Command::new(env!("CARGO_BIN_EXE_server"))
+        .args([
+            "--dev-insecure-signer",
+            "--db",
+            &db_p.to_string_lossy(),
+            "--outbox-db",
+            &outbox_p.to_string_lossy(),
+            "--allow-loopback-webhooks",
+            "--bind",
+            &format!("127.0.0.1:{wh_port}"),
+        ])
+        .env("REDEAL_DEV_SEED_HEX", "00".repeat(32))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn wh");
+    let mut up = false;
+    for _ in 0..100 {
+        if TcpStream::connect(("127.0.0.1", wh_port)).is_ok()
+            && http(wh_port, "GET", "/v1/status", &[], &[]).0 == 200
+        {
+            up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(up);
+
+    let cw = create(wh_port, body);
+    // SSRF / non-HTTPS non-loopback rejected cleanly.
+    let (bad_s, bad_b) = send_method(
+        wh_port,
+        "PUT",
+        &format!("/v1/deals/{}/webhook", cw.deal_id),
+        Some(&cw.creator_token),
+        Some(br#"{"url":"http://169.254.169.254/latest"}"#),
+    );
+    assert_eq!(bad_s, 400);
+    assert_eq!(jerr(&bad_b), "INVALID_PARAMS");
+
+    // Valid loopback webhook registration succeeds and returns generated secret.
+    let (ok_s, ok_b) = send_method(
+        wh_port,
+        "PUT",
+        &format!("/v1/deals/{}/webhook", cw.deal_id),
+        Some(&cw.creator_token),
+        Some(br#"{"url":"http://127.0.0.1:19999/hook"}"#),
+    );
+    assert_eq!(ok_s, 200, "put webhook: {}", String::from_utf8_lossy(&ok_b));
+    let wv = jparse(&ok_b);
+    assert_eq!(js(&wv, "subscriber"), "creator");
+    assert_eq!(js(&wv, "secret").len(), 64);
+
+    // Commit both parties to transition OPEN -> COMMITTING -> REVEALING -> verify outbox rows written.
+    let (c1s, _) = commit(wh_port, &cw.deal_id, &cw.invites[0], &cm0);
+    assert_eq!(c1s, 200);
+    let (c2s, _) = commit(wh_port, &cw.deal_id, &cw.invites[1], &cm0);
+    assert_eq!(c2s, 200);
+
+    // Delete creator webhook cleanly.
+    let (ds, db_del) = send_method(
+        wh_port,
+        "DELETE",
+        &format!("/v1/deals/{}/webhook", cw.deal_id),
+        Some(&cw.creator_token),
+        None,
+    );
+    assert_eq!(ds, 200);
+    assert_eq!(
+        jparse(&db_del).get("deleted").and_then(|x| x.as_bool()),
+        Some(true)
+    );
+
+    // Give outbox writer thread a moment to flush, then inspect webhook_outbox.db via rusqlite.
+    let mut out_rows = 0i64;
+    for _ in 0..40 {
+        if let Ok(conn) = rusqlite::Connection::open(&outbox_p) {
+            if let Ok(cnt) = conn.query_row(
+                "SELECT COUNT(*) FROM webhook_outbox WHERE deal_id = ?1",
+                [&cw.deal_id],
+                |r| r.get::<_, i64>(0),
+            ) {
+                out_rows = cnt;
+                if out_rows >= 2 {
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(out_rows >= 2, "expected >=2 outbox rows, got {out_rows}");
+
+    let _ = wh_child.kill();
+    let _ = wh_child.wait();
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{}", db_p.display(), suffix));
+        let _ = std::fs::remove_file(format!("{}{}", outbox_p.display(), suffix));
+    }
+}

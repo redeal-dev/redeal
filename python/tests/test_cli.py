@@ -41,12 +41,14 @@ class StubClient:
             parties=plist,
         )
 
-    def get_deal(self, deal_id, token):
+    def get_deal(self, deal_id, token, *, after_state=None, wait_s=None):
+        self.last_wait = (after_state, wait_s)
+        state = getattr(self, "wait_state", "OPEN")
         return Deal(
             deal_id=deal_id,
             mechanism="auction.v1",
             params={"direction": "reverse", "unit": "USD_CENTS"},
-            state="OPEN",
+            state=state,
             server_now=1000,
             commit_deadline=1300,
             reveal_deadline=1600,
@@ -54,6 +56,14 @@ class StubClient:
             your_party_index=0,
             parties=[DealParty(index=0, label="a", committed=self.committed), DealParty(index=1, label="b")],
         )
+
+    def register_webhook(self, deal_id, token, url, *, secret=None, events=None):
+        self.last_webhook = ("put", deal_id, token, url, secret, events)
+        return {"deal_id": deal_id, "url": url, "active": True}
+
+    def delete_webhook(self, deal_id, token):
+        self.last_webhook = ("delete", deal_id, token)
+        return {"deal_id": deal_id, "deleted": True}
 
     def cancel_deal(self, deal_id, creator_token):
         return {"deal_id": deal_id, "state": "CANCELLED"}
@@ -236,12 +246,36 @@ def test_wait_void_exit2_and_computed_exit0(tmp_path, capsys):
 def test_cli_security_and_usage_exit_codes(tmp_path):
     stub = StubClient()
     factory = factory_for(stub, [])
-    assert main(["seal", "../evil", "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", str(tmp_path)], client_factory=factory) == 1
+    assert (
+        main(
+            ["seal", "../evil", "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", str(tmp_path)],
+            client_factory=factory,
+        )
+        == 1
+    )
     assert main(["seal", DEAL, "--token", IT, "--input", '{"bid":1}', "--state-dir", str(tmp_path)], client_factory=factory) == 1
     assert main(["wait", DEAL, "--bad-flag"], client_factory=factory) == 1
-    assert main(["seal", DEAL, "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", str(tmp_path)], client_factory=factory) == 0
-    assert main(["seal", DEAL, "--token", IT, "--input", '{"bid":2}', "--no-expect", "--state-dir", str(tmp_path)], client_factory=factory) == 1
-    assert main(["seal", DEAL, "--token", IT, "--input", '{"bid":2}', "--no-expect", "--force", "--state-dir", str(tmp_path)], client_factory=factory) == 0
+    assert (
+        main(
+            ["seal", DEAL, "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", str(tmp_path)],
+            client_factory=factory,
+        )
+        == 0
+    )
+    assert (
+        main(
+            ["seal", DEAL, "--token", IT, "--input", '{"bid":2}', "--no-expect", "--state-dir", str(tmp_path)],
+            client_factory=factory,
+        )
+        == 1
+    )
+    assert (
+        main(
+            ["seal", DEAL, "--token", IT, "--input", '{"bid":2}', "--no-expect", "--force", "--state-dir", str(tmp_path)],
+            client_factory=factory,
+        )
+        == 0
+    )
     bad_link = tmp_path / "sym.json"
     bad_link.symlink_to(tmp_path / "missing")
     assert main(["reveal", DEAL, "--token", IT, "--receipt-file", str(bad_link)], client_factory=factory) == 1
@@ -261,12 +295,21 @@ def test_cli_replay_null_params_conflict_and_basic_commands(tmp_path):
 
     pf = tmp_path / "p.json"
     pf.write_text('{"direction":"reverse","unit":"USD"}')
-    assert main(["create", "--mechanism", "auction.v1", "--party", "a", "--party", "b", "--params", "{}", "--params-file", str(pf)], client_factory=factory) == 1
+    assert (
+        main(
+            ["create", "--mechanism", "auction.v1", "--party", "a", "--party", "b", "--params", "{}", "--params-file", str(pf)],
+            client_factory=factory,
+        )
+        == 1
+    )
     assert main(["cancel", DEAL, "--token", CT], client_factory=factory) == 0
     assert main(["status"], client_factory=factory) == 0
     assert main(["cert", "c_" + "12" * 32], client_factory=factory) == 0
     assert main(["wait", DEAL, "--token", IT, "--until", "REVEALING", "--timeout", "0"], client_factory=factory) == 1
-    assert main(["seal", DEAL, "--token", IT, "--input-file", "", "--no-expect", "--state-dir", str(tmp_path)], client_factory=factory) == 1
+    assert (
+        main(["seal", DEAL, "--token", IT, "--input-file", "", "--no-expect", "--state-dir", str(tmp_path)], client_factory=factory)
+        == 1
+    )
     assert main(["verify", str(cert), "--pubkey", "mldsa65:" + "00" * 1952, "--replay", ""], client_factory=factory) == 6
 
     from redeal.client import DealExpiredError, RedealError
@@ -282,14 +325,19 @@ def test_cli_replay_null_params_conflict_and_basic_commands(tmp_path):
     rfile.write_text(SealReceipt(DEAL, 0, IT, "sha256:" + "11" * 32, {"bid": 1}, "aa" * 32).to_json())
     assert main(["reveal", DEAL, "--token", IT, "--receipt-file", str(rfile)], client_factory=factory_for(ErrStub(), [])) == 2
     assert main(["cert", DEAL, "--token", IT], client_factory=factory_for(ErrStub(), [])) == 3
-    assert main(["seal", DEAL, "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", ""], client_factory=factory) == 1
+    assert (
+        main(["seal", DEAL, "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", ""], client_factory=factory) == 1
+    )
 
     # Extra CLI coverage: --buyer/--seller, --params-stdin, --reveal --input-stdin, --cert --wait, --wait --until REVEALING.
     monkeypatch_in = io.StringIO('{"unit":"USD"}')
     orig_stdin = __import__("sys").stdin
     try:
         __import__("sys").stdin = monkeypatch_in
-        assert main(["create", "--mechanism", "settle.v1", "--buyer", "b", "--seller", "s", "--params-stdin"], client_factory=factory) == 0
+        assert (
+            main(["create", "--mechanism", "settle.v1", "--buyer", "b", "--seller", "s", "--params-stdin"], client_factory=factory)
+            == 0
+        )
         assert stub.last_create[2] == {"unit": "USD"}
         __import__("sys").stdin = io.StringIO('{"bid":77}')
         assert main(["reveal", DEAL, "--token", IT, "--input-stdin", "--salt", "aa" * 32], client_factory=factory) == 0
@@ -305,7 +353,13 @@ def test_cli_replay_null_params_conflict_and_basic_commands(tmp_path):
         def get_deal(self, deal_id, token):
             return Deal(deal_id=deal_id, state="VOID")
 
-    assert main(["seal", DEAL, "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", str(tmp_path)], client_factory=factory_for(VoidSeal(), [])) == 2
+    assert (
+        main(
+            ["seal", DEAL, "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", str(tmp_path)],
+            client_factory=factory_for(VoidSeal(), []),
+        )
+        == 2
+    )
     assert main(["wait", DEAL, "--token", IT, "--until", "REVEALING"], client_factory=factory_for(VoidSeal(), [])) == 2
 
 
@@ -373,13 +427,24 @@ def test_token_file_and_salt_file_and_env(tmp_path, monkeypatch):
     tok_file = tmp_path / "token.txt"
     tok_file.write_text(f"{IT}\n")
     assert main(["inspect", DEAL, "--token-file", str(tok_file)], client_factory=factory) == 0
-    assert main(["seal", DEAL, "--token-file", str(tok_file), "--input", '{"bid":11}', "--no-expect", "--state-dir", state], client_factory=factory) == 0
+    assert (
+        main(
+            ["seal", DEAL, "--token-file", str(tok_file), "--input", '{"bid":11}', "--no-expect", "--state-dir", state],
+            client_factory=factory,
+        )
+        == 0
+    )
     assert stub.commit_calls[-1].invite_token == IT
 
     salt_file = tmp_path / "salt.txt"
     salt_file.write_text("bb" * 32 + "\n")
     monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":11}'))
-    assert main(["reveal", DEAL, "--token-file", str(tok_file), "--input-stdin", "--salt-file", str(salt_file)], client_factory=factory) == 0
+    assert (
+        main(
+            ["reveal", DEAL, "--token-file", str(tok_file), "--input-stdin", "--salt-file", str(salt_file)], client_factory=factory
+        )
+        == 0
+    )
     assert stub.reveal_calls[-1] == (DEAL, {"bid": 11}, "bb" * 32)
 
     monkeypatch.setenv("REDEAL_SALT", "cc" * 32 + "\n")
@@ -414,7 +479,13 @@ def test_secret_file_symlink_and_conflict_and_missing_errors(tmp_path, monkeypat
     assert main(["cert", "c_" + "12" * 32, "--token", IT, "--token-file", str(real_tok)], client_factory=factory) == 1
     assert "conflicting" in capsys.readouterr().err
     monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
-    assert main(["reveal", DEAL, "--token", IT, "--input-stdin", "--salt", "aa" * 32, "--salt-file", str(real_salt)], client_factory=factory) == 1
+    assert (
+        main(
+            ["reveal", DEAL, "--token", IT, "--input-stdin", "--salt", "aa" * 32, "--salt-file", str(real_salt)],
+            client_factory=factory,
+        )
+        == 1
+    )
     assert "conflicting" in capsys.readouterr().err
 
     assert main(["inspect", DEAL], client_factory=factory) == 1
@@ -515,7 +586,10 @@ def test_salt_file_and_reveal_mode_edge_cases(tmp_path, monkeypatch, capsys):
 
     salt_file = tmp_path / "salt.txt"
     salt_file.write_text("aa" * 32)
-    assert main(["reveal", DEAL, "--token", IT, "--receipt-file", str(rfile), "--salt-file", str(salt_file)], client_factory=factory) == 1
+    assert (
+        main(["reveal", DEAL, "--token", IT, "--receipt-file", str(rfile), "--salt-file", str(salt_file)], client_factory=factory)
+        == 1
+    )
     assert "--salt/--salt-file require --input-stdin" in capsys.readouterr().err
 
     monkeypatch.setenv("REDEAL_SALT", "bad salt")
@@ -527,7 +601,13 @@ def test_salt_file_and_reveal_mode_edge_cases(tmp_path, monkeypatch, capsys):
     assert "salt required" in capsys.readouterr().err
 
     monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
-    assert main(["reveal", DEAL, "--token", IT, "--input-stdin", "--receipt-file", str(rfile), "--salt", "aa" * 32], client_factory=factory) == 1
+    assert (
+        main(
+            ["reveal", DEAL, "--token", IT, "--input-stdin", "--receipt-file", str(rfile), "--salt", "aa" * 32],
+            client_factory=factory,
+        )
+        == 1
+    )
     assert "conflicting" in capsys.readouterr().err
 
     bad_bytes = tmp_path / "bad_bytes.bin"
@@ -561,3 +641,36 @@ def test_salt_file_and_reveal_mode_edge_cases(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":1}'))
     assert main(["reveal", DEAL, "--token", IT, "--input-stdin"], client_factory=factory) == 1
     assert "invalid REDEAL_SALT" in capsys.readouterr().err
+
+
+def test_cli_v21_long_poll_webhook_and_version(monkeypatch, capsys):
+    stub = StubClient()
+    factory = factory_for(stub)
+
+    assert main(["--version"], client_factory=factory) == 0
+    assert capsys.readouterr().out.strip() == "redeal 2.1.0"
+
+    states = ["OPEN", "REVEALING"]
+
+    def seq_get(deal_id, token, *, after_state=None, wait_s=None):
+        stub.wait_calls = getattr(stub, "wait_calls", []) + [(after_state, wait_s)]
+        stub.wait_state = states.pop(0)
+        return StubClient.get_deal(stub, deal_id, token, after_state=after_state, wait_s=wait_s)
+
+    stub.get_deal = seq_get
+    assert main(["wait", DEAL, "--token", IT, "--until", "REVEALING", "--timeout", "10"], client_factory=factory) == 0
+    assert stub.wait_calls[0] == (None, None)
+    assert stub.wait_calls[1][0] == "OPEN"
+    assert stub.wait_calls[1][1] in (9, 10)
+
+    assert (
+        main(
+            ["webhook", DEAL, "--token", CT, "--url", "https://hooks.example.com/cb", "--event", "CERTIFIED", "--json"],
+            client_factory=factory,
+        )
+        == 0
+    )
+    assert stub.last_webhook == ("put", DEAL, CT, "https://hooks.example.com/cb", None, ["CERTIFIED"])
+    assert main(["webhook", DEAL, "--token", CT, "--delete", "--json"], client_factory=factory) == 0
+    assert stub.last_webhook == ("delete", DEAL, CT)
+    assert main(["webhook", DEAL, "--token", CT], client_factory=factory) == 1

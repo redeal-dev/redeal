@@ -1,14 +1,15 @@
 //! HTTP routes: raw-body handlers, engine-canon parsing (spec 4.3/7).
 
 use crate::ratelimit::ip_keys;
-use crate::service::{now_s, ApiError, AppState, AuthKind};
+use crate::service::{now_s, ApiError, AppState, AuthKind, RateClass};
 use axum::body::{Body, HttpBody};
-use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::Router;
 use engine::canon::{is_lower_hex_sha256, parse};
+use engine::deal::State as DealState;
 use engine::zeroize::Zeroizing;
 use serde::Serialize;
 use std::convert::Infallible;
@@ -219,6 +220,16 @@ async fn pre_auth(
     conn: ConnInfo,
     deal_id: &str,
 ) -> Result<AuthKind, Response> {
+    pre_auth_class(state, headers, conn, deal_id, RateClass::B).await
+}
+
+async fn pre_auth_class(
+    state: &AppState,
+    headers: &HeaderMap,
+    conn: ConnInfo,
+    deal_id: &str,
+    class: RateClass,
+) -> Result<AuthKind, Response> {
     let ip = client_ip(headers, conn.0, state.dev_mode).map_err(|e| err_response(&e))?;
     let client = ip_keys(ip);
     let token = if valid_deal_id(deal_id) {
@@ -233,7 +244,7 @@ async fn pre_auth(
         return Err(err_response(&ApiError::unauthorized()));
     };
     state
-        .preauth_auth(deal_id, &token, &client)
+        .preauth_auth_class(deal_id, &token, &client, class)
         .await
         .map_err(|e| err_response(&e))
 }
@@ -285,17 +296,56 @@ async fn create_deal(
     }
 }
 
+fn parse_long_poll(raw: Option<&str>) -> Result<Option<(DealState, u64)>, ApiError> {
+    let Some(qs) = raw.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let mut after: Option<DealState> = None;
+    let mut wait_s: Option<u64> = None;
+    for pair in qs.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            return Err(ApiError::invalid_params());
+        };
+        match k {
+            "after_state" if after.is_none() => {
+                after = Some(DealState::parse(v).ok_or_else(ApiError::invalid_params)?);
+            }
+            "wait_s" if wait_s.is_none() => {
+                let n: u64 = v.parse().map_err(|_| ApiError::invalid_params())?;
+                if !(1..=25).contains(&n) {
+                    return Err(ApiError::invalid_params());
+                }
+                wait_s = Some(n);
+            }
+            _ => return Err(ApiError::invalid_params()),
+        }
+    }
+    match (after, wait_s) {
+        (Some(s), Some(w)) => Ok(Some((s, w))),
+        _ => Err(ApiError::invalid_params()),
+    }
+}
+
 async fn get_deal(
     State(state): State<Arc<AppState>>,
     conn: ConnInfo,
     headers: HeaderMap,
     Path(deal_id): Path<String>,
+    RawQuery(raw_q): RawQuery,
 ) -> Response {
     let auth = match pre_auth(&state, &headers, conn, &deal_id).await {
         Ok(a) => a,
         Err(r) => return r,
     };
-    match state.get_deal(&deal_id, auth).await {
+    let lp = match parse_long_poll(raw_q.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return err_response(&e),
+    };
+    let res = match lp {
+        Some((after, wait_s)) => state.get_deal_wait(&deal_id, auth, after, wait_s).await,
+        None => state.get_deal(&deal_id, auth).await,
+    };
+    match res {
         Ok(v) => json_response(200, v.to_jcs()),
         Err(e) => err_response(&e),
     }
@@ -427,6 +477,50 @@ async fn get_status(
     json_response(200, state.status().to_jcs())
 }
 
+async fn put_webhook(
+    State(state): State<Arc<AppState>>,
+    conn: ConnInfo,
+    headers: HeaderMap,
+    Path(deal_id): Path<String>,
+    body: Body,
+) -> Response {
+    let auth = match pre_auth_class(&state, &headers, conn, &deal_id, RateClass::Webhook).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if !valid_content_type(&headers) {
+        return err_response(&ApiError::unsupported_media_type());
+    }
+    let mut bytes = Zeroizing::new(Vec::with_capacity(4096));
+    if let Err(e) = read_into(body, 4096, &mut bytes).await {
+        return err_response(&e);
+    }
+    let req = match parse(&bytes) {
+        Ok(v) => v,
+        Err(e) => return err_response(&ApiError::from(e)),
+    };
+    match state.put_webhook(&deal_id, auth, &req).await {
+        Ok(v) => json_response(200, v.to_jcs()),
+        Err(e) => err_response(&e),
+    }
+}
+
+async fn delete_webhook(
+    State(state): State<Arc<AppState>>,
+    conn: ConnInfo,
+    headers: HeaderMap,
+    Path(deal_id): Path<String>,
+) -> Response {
+    let auth = match pre_auth_class(&state, &headers, conn, &deal_id, RateClass::Webhook).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match state.delete_webhook(&deal_id, auth).await {
+        Ok(v) => json_response(200, v.to_jcs()),
+        Err(e) => err_response(&e),
+    }
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/v1/deals", post(create_deal))
@@ -434,6 +528,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/deals/{id}/cancel", post(cancel_deal))
         .route("/v1/deals/{id}/commit", post(commit_deal))
         .route("/v1/deals/{id}/reveal", post(reveal_deal))
+        .route(
+            "/v1/deals/{id}/webhook",
+            put(put_webhook).delete(delete_webhook),
+        )
         .route("/v1/certificates/{cert_id}", get(get_certificate))
         .route("/v1/status", get(get_status))
         .with_state(state)

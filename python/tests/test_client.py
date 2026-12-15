@@ -332,3 +332,73 @@ def test_wait_timeout_zero_polls_once_and_validates_bounds():
     fake10.reveals = [err(409, "DEAL_VOID")]
     fake10.certs = [resp(200, {"cert_id": CERT, "outcome": "VOID"})]
     assert make_client(fake10).wait_certificate(DEAL, TOKEN, receipt=receipt_for(), timeout_s=0)["outcome"] == "VOID"
+
+
+def test_long_poll_webhooks_and_signature_verification():
+    import hashlib
+    import hmac
+
+    from redeal import verify_webhook_signature
+
+    fake = FakeTransport()
+    fake.gets = [resp(200, deal_payload("OPEN")), resp(200, deal_payload("CERTIFIED", cert_id=CERT))]
+    fake.certs = [resp(200, {"cert_id": CERT, "outcome": "COMPUTED"})]
+    cert = make_client(fake).wait_certificate(DEAL, TOKEN, auto_reveal=False, timeout_s=10)
+    assert cert["cert_id"] == CERT
+    get_paths = [p for m, p, _, _ in fake.calls if m == "GET" and p.startswith("/v1/deals/")]
+    assert get_paths[0] == f"/v1/deals/{DEAL}"
+    assert "after_state=OPEN&wait_s=" in get_paths[1]
+
+    with pytest.raises(ValueError, match="after_state"):
+        make_client(fake).get_deal(DEAL, TOKEN, after_state="BOGUS", wait_s=5)
+    with pytest.raises(ValueError, match="wait_s"):
+        make_client(fake).get_deal(DEAL, TOKEN, after_state="OPEN", wait_s=0)
+    with pytest.raises(ValueError, match="wait_s"):
+        make_client(fake).get_deal(DEAL, TOKEN, after_state="OPEN", wait_s=26)
+
+    seen = []
+
+    def wh_transport(method, path, body, headers):
+        seen.append((method, path, parse_strict(body) if body else None))
+        return resp(200, {"deal_id": DEAL, "active": True})
+
+    wh_client = RedealClient(base_url="https://example.test", transport=wh_transport, timeout=5)
+    sec = "12" * 32
+    wh_client.register_webhook(DEAL, TOKEN, "https://hooks.example.com/cb", secret=sec, events=["CERTIFIED"])
+    wh_client.delete_webhook(DEAL, TOKEN)
+    assert seen[0] == (
+        "PUT",
+        f"/v1/deals/{DEAL}/webhook",
+        {"url": "https://hooks.example.com/cb", "secret": sec, "events": ["CERTIFIED"]},
+    )
+    assert seen[1] == ("DELETE", f"/v1/deals/{DEAL}/webhook", None)
+
+    ts = 1700000123
+    raw = b'{"deal_id":"d_00","event":"deal.transition","state":"CERTIFIED"}'
+    sig = "sha256=" + hmac.new(bytes.fromhex(sec), f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
+    assert verify_webhook_signature(sec, ts, raw, sig) is True
+    with pytest.raises(ValueError, match="mismatch"):
+        verify_webhook_signature(sec, ts + 1, raw, sig)
+    with pytest.raises(ValueError, match="timestamp"):
+        verify_webhook_signature(sec, -1, raw, sig)
+    with pytest.raises(TypeError, match="raw_body"):
+        verify_webhook_signature(sec, ts, {"not": "bytes"}, sig)
+
+    # Client(timeout=None) supports long-poll, and reveal retry does not stall in REVEALING long-poll.
+    none_client = RedealClient(base_url="https://example.test", transport=fake, timeout=None)
+    fake.gets = [resp(200, deal_payload("COMMITTING"))]
+    assert none_client.get_deal(DEAL, TOKEN, after_state="OPEN", wait_s=5).state == "COMMITTING"
+
+    retry_fake = FakeTransport()
+    retry_fake.gets = [
+        resp(200, deal_payload("REVEALING", committed=True)),
+        resp(200, deal_payload("REVEALING", committed=True)),
+    ]
+    retry_fake.reveals = [
+        err(503, "SIGNER_UNAVAILABLE", {"retry-after": "0"}),
+        resp(200, {"deal_id": DEAL, "state": "CERTIFIED", "cert_id": CERT}),
+    ]
+    retry_fake.certs = [resp(200, {"cert_id": CERT, "outcome": "COMPUTED"})]
+    assert make_client(retry_fake).wait_certificate(DEAL, TOKEN, receipt=receipt_for(), timeout_s=10)["cert_id"] == CERT
+    second_get = [p for m, p, _, _ in retry_fake.calls if m == "GET" and p.startswith("/v1/deals/")][1]
+    assert "?" not in second_get

@@ -169,23 +169,27 @@ class RedealClient:
         self.base_url, self.timeout, self._poll_s = str(base_url).rstrip("/"), timeout, 1.0
         self.transport = transport if transport is not None else self._default_transport
 
-    def _default_transport(self, method, path, body, headers):
+    def _default_transport(self, method, path, body, headers, timeout=None):
         req = urllib.request.Request(self.base_url + path, data=body, method=method, headers=dict(headers or {}))
+        use_timeout = self.timeout if timeout is None else timeout
         try:
-            with urllib.request.build_opener(_Redirect).open(req, timeout=self.timeout) as r:
+            with urllib.request.build_opener(_Redirect).open(req, timeout=use_timeout) as r:
                 return r.status, dict(r.headers or {}), r.read()
         except urllib.error.HTTPError as e:
             with e:
                 return e.code, dict(e.headers or {}), e.read()
 
-    def _request(self, method, path, token=None, body_obj=None):
+    def _request(self, method, path, token=None, body_obj=None, timeout=None):
         headers = {"Accept": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         body = jcs_bytes(body_obj) if body_obj is not None else None
         if body is not None:
             headers["Content-Type"] = "application/json"
-        status, resp_headers, resp_body = self.transport(method, path, body, headers)
+        if timeout is not None and self.transport == self._default_transport:
+            status, resp_headers, resp_body = self._default_transport(method, path, body, headers, timeout=timeout)
+        else:
+            status, resp_headers, resp_body = self.transport(method, path, body, headers)
         if not 200 <= status < 300:
             self._raise_error(status, resp_body, _retry_after(resp_headers))
         return {} if resp_body in (None, b"", "") else resp_body if isinstance(resp_body, (dict, list)) else parse_strict(resp_body)
@@ -215,8 +219,30 @@ class RedealClient:
             body["external_ref"] = external_ref
         return Deal.from_api(self._request("POST", "/v1/deals", body_obj=body), body)
 
-    def get_deal(self, deal_id, token):
-        return Deal.from_api(self._request("GET", f"/v1/deals/{_check_id(deal_id, 'd_')}", token=token))
+    def get_deal(self, deal_id, token, *, after_state=None, wait_s=None):
+        path = f"/v1/deals/{_check_id(deal_id, 'd_')}"
+        req_timeout = None
+        if after_state is not None or wait_s is not None:
+            if after_state not in ("OPEN", "COMMITTING", "REVEALING", "CERTIFIED", "VOID", "EXPIRED", "CANCELLED"):
+                raise ValueError(f"invalid after_state: {after_state}")
+            if type(wait_s) is not int or not 1 <= wait_s <= 25:
+                raise ValueError("wait_s must be an int in 1..25")
+            path = f"{path}?after_state={after_state}&wait_s={wait_s}"
+            req_timeout = float(wait_s) + 5.0 if self.timeout is None else max(float(self.timeout), float(wait_s) + 5.0)
+        return Deal.from_api(self._request("GET", path, token=token, timeout=req_timeout))
+
+    def register_webhook(self, deal_id, token, url, *, secret=None, events=None):
+        body = {"url": url}
+        if secret is not None:
+            if not is_lower_hex(secret, 32, 32):
+                raise ValueError("secret must be 64 lower-hex chars")
+            body["secret"] = secret
+        if events is not None:
+            body["events"] = list(events)
+        return self._request("PUT", f"/v1/deals/{_check_id(deal_id, 'd_')}/webhook", token=token, body_obj=body)
+
+    def delete_webhook(self, deal_id, token):
+        return self._request("DELETE", f"/v1/deals/{_check_id(deal_id, 'd_')}/webhook", token=token)
 
     def cancel_deal(self, deal_id, creator_token):
         return self._request("POST", f"/v1/deals/{_check_id(deal_id, 'd_')}/cancel", token=creator_token)
@@ -341,10 +367,17 @@ class RedealClient:
     def wait_certificate(self, deal_id, token, *, receipt=None, auto_reveal=True, timeout_s=None):
         deadline, server_deadline, polled, recheck, rechecked = _deadline(timeout_s), None, False, False, False
         get_cert = lambda cid: self._retry(lambda: self.get_certificate(cid), deadline=deadline, statuses=(404, 429, 502, 503, 504))
+        last_state = None
         while True:
             if polled and not recheck and deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("wait_certificate timed out")
-            deal, polled, recheck = self._retry(lambda: self.get_deal(deal_id, token), deadline=deadline), True, False
+            wait_args, t0 = {}, time.monotonic()
+            if polled and last_state in ("OPEN", "COMMITTING", "REVEALING"):
+                rem = (deadline - t0) if deadline is not None else 25.0
+                if rem >= 1.5:
+                    wait_args = {"after_state": last_state, "wait_s": min(25, max(1, int(rem)))}
+            deal = self._retry(lambda wa=wait_args: self.get_deal(deal_id, token, **wa), deadline=deadline)
+            elapsed, polled, recheck = time.monotonic() - t0, True, False
             if timeout_s is not None and server_deadline is None and type(deal.server_now) is int:
                 server_deadline = deal.server_now + timeout_s
             if server_deadline is not None and type(deal.server_now) is int and deal.server_now > server_deadline:
@@ -359,7 +392,7 @@ class RedealClient:
             check_terminal(deal.state)
             if deal.state in ("CERTIFIED", "VOID") and deal.cert_id:
                 return get_cert(deal.cert_id)
-            elif deal.state == "REVEALING" and auto_reveal and party and not party.did_not_bid and not party.revealed:
+            if deal.state == "REVEALING" and auto_reveal and party and not party.did_not_bid and not party.revealed:
                 if receipt is None:
                     raise ValueError("receipt required for auto-reveal in REVEALING state")
                 try:
@@ -373,7 +406,14 @@ class RedealClient:
                         raise
                     else:
                         self._sleep(e.retry_after, deadline)
+                    last_state = None
+                    continue
                 except (TimeoutError, OSError):
                     self._sleep(None, deadline)
+                    last_state = None
+                    continue
+                last_state = deal.state
                 continue
-            self._sleep(None, deadline)
+            prev_state, last_state = last_state, deal.state
+            if not wait_args or (deal.state == prev_state and elapsed < 0.5):
+                self._sleep(None, deadline)

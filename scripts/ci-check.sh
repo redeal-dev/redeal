@@ -10,8 +10,12 @@ if ! command -v cargo >/dev/null 2>&1; then
   err "BLOCKED: cargo missing"
 elif [ -f Cargo.toml ] && [ -d engine/src ]; then
   cargo fmt --check || err "cargo fmt --check failed"
-  cargo clippy --workspace --all-targets -- -D warnings \
-    || err "cargo clippy failed (run it to see output)"
+  cargo clippy -p engine -p server --all-targets -- -D warnings \
+    || err "cargo clippy (engine/server) failed"
+  if [ -d notifier/src ]; then
+    cargo clippy -p notifier --all-targets -- -D warnings \
+      || err "cargo clippy (notifier) failed"
+  fi
 fi
 
 RUFF=""
@@ -24,8 +28,8 @@ if [ -d python/redeal ]; then
   if [ -z "$RUFF" ]; then
     err "BLOCKED: ruff missing (PATH or .venv/bin/ruff)"
   else
-    "$RUFF" format --check python/redeal examples || err "ruff format --check"
-    "$RUFF" check python/redeal python/tests vectors/reference.py tests/e2e examples || err "ruff check"
+    "$RUFF" format --check python/redeal examples mcp || err "ruff format --check"
+    "$RUFF" check python/redeal python/tests vectors/reference.py tests/e2e examples mcp || err "ruff check"
   fi
 fi
 
@@ -52,6 +56,12 @@ done
 [ -d server/src ] && check_absent server/src '\.to_bytes\(' "no to_bytes (use read_into poll_frame)" || true
 [ -d engine/src ] && check_absent engine/src 'HashMap|HashSet|std::time|println!|eprintln!|print!|eprint!|dbg!' "engine bans" || true
 [ -d server/src ] && check_absent server/src 'println!|eprintln!|print!|eprint!|tracing::|dbg!' "no body/auth logging in server" || true
+[ -d notifier/src ] && check_absent notifier/src 'danger_accept_invalid_certs|tracing::|dbg!' "banned TLS/logging patterns in notifier" || true
+if [ -d mcp/redeal_mcp ]; then
+  [ -f docs/redeal.dev.pubkey ] && [ -f mcp/redeal_mcp/redeal.dev.pubkey ] \
+    && cmp -s docs/redeal.dev.pubkey mcp/redeal_mcp/redeal.dev.pubkey \
+    || err "mcp bundled pubkey missing or out of sync with docs/redeal.dev.pubkey"
+fi
 # unsafe-inline / external resources in HTML, CSS, JS, and Caddyfile
 hits=$(grep -rn "unsafe-inline" site --include='*.html' 2>/dev/null || true)
 [ -n "$hits" ] && { echo "$hits" | head; err "unsafe-inline banned"; }
@@ -105,7 +115,7 @@ def cargo_deps(path):
     return out
 
 bad = []
-for p in glob.glob('engine/src/**/*.rs', recursive=True) + glob.glob('server/src/**/*.rs', recursive=True):
+for p in glob.glob('engine/src/**/*.rs', recursive=True) + glob.glob('server/src/**/*.rs', recursive=True) + glob.glob('notifier/src/**/*.rs', recursive=True):
     with open(p, encoding='utf-8') as f:
         stripped = strip_cfg_test(f.readlines())
     joined = "".join(stripped)
@@ -116,9 +126,10 @@ for needle in ['#![forbid(unsafe_code)]', 'clippy::float_arithmetic', 'clippy::u
                'clippy::expect_used', 'clippy::panic', 'clippy::indexing_slicing']:
     if needle not in lib:
         bad.append(f"engine/src/lib.rs missing {needle}")
-main = open('server/src/main.rs', encoding='utf-8').read() if os.path.exists('server/src/main.rs') else ''
-if '#![forbid(unsafe_code)]' not in main:
-    bad.append("server/src/main.rs missing #![forbid(unsafe_code)]")
+for entry_rs in ('server/src/main.rs', 'notifier/src/main.rs'):
+    src_rs = open(entry_rs, encoding='utf-8').read() if os.path.exists(entry_rs) else ''
+    if '#![forbid(unsafe_code)]' not in src_rs:
+        bad.append(f"{entry_rs} missing #![forbid(unsafe_code)]")
 
 try:
     eng = cargo_deps('engine/Cargo.toml')
@@ -128,15 +139,21 @@ try:
     want = {'engine', 'axum', 'tokio', 'rusqlite', 'aws-config', 'aws-sdk-kms', 'getrandom', 'serde', 'serde_json'}
     if srv.get('dependencies') != want: bad.append(f"server deps {srv}")
     if srv.get('dev-dependencies', set()) - {'proptest'}: bad.append(f"server dev deps {srv}")
+    ntf = cargo_deps('notifier/Cargo.toml')
+    want_ntf = {'tokio', 'rusqlite', 'reqwest', 'hickory-resolver', 'hmac', 'sha2', 'url'}
+    if ntf.get('dependencies') != want_ntf: bad.append(f"notifier deps {ntf}")
+    if ntf.get('dev-dependencies', set()) - {'serde_json'}: bad.append(f"notifier dev deps {ntf}")
 except ValueError as exc:
     bad.append(str(exc))
 srv_text = open('server/Cargo.toml', encoding='utf-8').read()
 if 'arbitrary_precision' in srv_text: bad.append("serde_json arbitrary_precision banned")
+ntf_text = open('notifier/Cargo.toml', encoding='utf-8').read()
+if '"limits"' in ntf_text: bad.append("notifier rusqlite limits feature disallowed")
 m = re.search(r'tokio\s*=\s*\{[^}]*features\s*=\s*\[([^\]]*)\]', srv_text, re.S)
 feats = set(re.findall(r'"([^"]+)"', m.group(1))) if m else set()
 if feats != {'rt-multi-thread', 'macros', 'net', 'sync', 'time', 'signal'}: bad.append(f"tokio features {feats}")
 
-allowed_py = {'argparse', 'collections', 'dataclasses', 'functools', 'hashlib', 'itertools',
+allowed_py = {'argparse', 'collections', 'dataclasses', 'functools', 'hashlib', 'hmac', 'itertools',
               'json', 'math', 'os', 'pathlib', 'random', 're', 'secrets', 'string', 'struct',
               'sys', 'textwrap', 'time', 'traceback', 'typing', 'urllib', 'warnings',
               'cryptography', 'redeal'}
@@ -152,6 +169,22 @@ if os.path.exists('python/pyproject.toml'):
     pm = re.search(r'(?m)^dependencies\s*=\s*\[([^\]]*)\]', pyt)
     for d in (re.findall(r'''["']([^"']+)["']''', pm.group(1)) if pm else []):
         if not d.startswith('cryptography'): bad.append(f"python dep {d}")
+
+allowed_mcp = {'__future__', 'argparse', 'concurrent', 'contextlib', 'dataclasses', 'hashlib',
+               'importlib', 'ipaddress', 'json', 'math', 'os', 'pathlib', 're', 'stat',
+               'sys', 'tempfile', 'threading', 'typing', 'urllib', 'redeal', 'redeal_mcp'}
+for p in glob.glob('mcp/redeal_mcp/**/*.py', recursive=True):
+    tree = ast.parse(open(p, encoding='utf-8').read())
+    for node in ast.walk(tree):
+        roots = [a.name.split('.')[0] for a in node.names] if isinstance(node, ast.Import) else (
+            [node.module.split('.')[0]] if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module else [])
+        for r in roots:
+            if r not in allowed_mcp: bad.append(f"{p}: import {r}")
+if os.path.exists('mcp/pyproject.toml'):
+    mcpt = open('mcp/pyproject.toml', encoding='utf-8').read()
+    mm = re.search(r'(?m)^dependencies\s*=\s*\[([^\]]*)\]', mcpt)
+    for d in (re.findall(r'''["']([^"']+)["']''', mm.group(1)) if mm else []):
+        if not re.fullmatch(r'redeal(?:\s*[<>=!~].*)?', d): bad.append(f"mcp dep {d}")
 
 if bad:
     print("\n".join(bad)); sys.exit(1)
@@ -245,8 +278,10 @@ def count_js(paths):
     return sum(1 for p in paths for line in open(p, encoding='utf-8') if line.strip())
 checks = [
     ("engine/src", count_rs(sorted(glob.glob('engine/src/**/*.rs', recursive=True))), 1280),
-    ("server/src", count_rs(sorted(glob.glob('server/src/**/*.rs', recursive=True))), 1850),
-    ("python/redeal", count_plain(sorted(glob.glob('python/redeal/**/*.py', recursive=True))), 1200),
+    ("server/src", count_rs(sorted(glob.glob('server/src/**/*.rs', recursive=True))), 2800),
+    ("notifier/src", count_rs(sorted(glob.glob('notifier/src/**/*.rs', recursive=True))), 950),
+    ("python/redeal", count_plain(sorted(glob.glob('python/redeal/**/*.py', recursive=True))), 1350),
+    ("mcp/redeal_mcp", count_plain(sorted(glob.glob('mcp/redeal_mcp/**/*.py', recursive=True))), 1250),
     ("site custom JS", count_js([p for p in glob.glob('site/**/*.js', recursive=True) if '/vendor/' not in p]), 2800),
 ]
 bad = 0

@@ -196,7 +196,9 @@ def test_verify_strictness_and_nbsp_flip():
     for mutate in (
         lambda c: c.__setitem__("cert_id", "bad"),
         lambda c: c.__setitem__("void_flakers", []),
-        lambda c: c.__setitem__("timing", {"created_at": 500, "commits_closed_at": 100, "reveals_closed_at": 600, "computed_at": 600}),
+        lambda c: c.__setitem__(
+            "timing", {"created_at": 500, "commits_closed_at": 100, "reveals_closed_at": 600, "computed_at": 600}
+        ),
     ):
         bad = copy.deepcopy(cert)
         mutate(bad)
@@ -207,7 +209,14 @@ def test_verify_strictness_and_nbsp_flip():
     case = load("flip_v1.json")["cases"][0]
     p0 = {"index": 0, "label": "alice", "commitment": commitment_of({"nonce": case["inputs"][0]["nonce"]}, case["salts"][0])}
     p1 = {"index": 1, "label": "bob", "commitment": commitment_of({"nonce": case["inputs"][1]["nonce"]}, case["salts"][1])}
-    res, props = compute_result("flip.v1", case["deal_id"], {"candidates": ["Team\u00a0A", "Team\u00a0B"], "pick": 1}, [p0, p1], case["inputs"], case["salts"])
+    res, props = compute_result(
+        "flip.v1",
+        case["deal_id"],
+        {"candidates": ["Team\u00a0A", "Team\u00a0B"], "pick": 1},
+        [p0, p1],
+        case["inputs"],
+        case["salts"],
+    )
     fcert, _ = _case_cert("flip.v1", 0, "99", parties=[p0, p1], result=res, properties=props)
     assert verify_certificate(fcert, pubkeys=[PUB]) is True
     fcert_extra = copy.deepcopy(fcert)
@@ -247,16 +256,30 @@ def test_verify_void_commitment_label_and_non_iterable_guards():
     ]
     pq_res, pq_props = compute_result("auction.v1", ac_case["deal_id"], ac_case["params"], pq_parties[:-1], ac_case["inputs"])
     pq_cert, _ = _case_cert("auction.v1", 0, "77", parties=pq_parties, result=pq_res, properties=pq_props)
-    assert verify_certificate(pq_cert, pubkeys=[PUB], reveals=[{"index": i, "input": inp, "salt": SALT} for i, inp in enumerate(ac_case["inputs"])]) is True
+    assert (
+        verify_certificate(
+            pq_cert, pubkeys=[PUB], reveals=[{"index": i, "input": inp, "salt": SALT} for i, inp in enumerate(ac_case["inputs"])]
+        )
+        is True
+    )
 
     # Non-last did_not_bid: party 0 did_not_bid, parties 1 and 2 active, party 2 wins with winner_index == 2.
     p0_dnb = [{"index": 0, "label": "vendor_a", "did_not_bid": True}, dict(ac_case["parties"][1]), dict(ac_case["parties"][2])]
     p0_res, p0_props = compute_result(
-        "auction.v1", ac_case["deal_id"], {"direction": "forward", "unit": "USD_CENTS", "min_commits": 2}, p0_dnb[1:], ac_case["inputs"][1:]
+        "auction.v1",
+        ac_case["deal_id"],
+        {"direction": "forward", "unit": "USD_CENTS", "min_commits": 2},
+        p0_dnb[1:],
+        ac_case["inputs"][1:],
     )
     assert p0_res["winner_index"] == 2
     p0_cert, _ = _case_cert("auction.v1", 0, "78", parties=p0_dnb, result=p0_res, properties=p0_props)
-    assert verify_certificate(p0_cert, pubkeys=[PUB], reveals=[{"index": i, "input": ac_case["inputs"][i], "salt": SALT} for i in (1, 2)]) is True
+    assert (
+        verify_certificate(
+            p0_cert, pubkeys=[PUB], reveals=[{"index": i, "input": ac_case["inputs"][i], "salt": SALT} for i in (1, 2)]
+        )
+        is True
+    )
 
 
 def test_verify_impossible_auction_rejected_without_reveals():
@@ -685,9 +708,9 @@ def test_verify_structural_top_timing_party_edges():
         lambda c: c["parties"][0].pop("commitment"),
         lambda c: c["parties"][0].__setitem__("did_not_bid", True),
         lambda c: c.__setitem__("parties", c["parties"][:1]),
-        lambda c: c.__setitem__("parties", [
-            {"index": i, "label": f"p{i}", "commitment": c["parties"][0]["commitment"]} for i in range(65)
-        ]),
+        lambda c: c.__setitem__(
+            "parties", [{"index": i, "label": f"p{i}", "commitment": c["parties"][0]["commitment"]} for i in range(65)]
+        ),
     ):
         bad = copy.deepcopy(cert)
         mutate(bad)

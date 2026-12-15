@@ -1,4 +1,4 @@
-//! Isolated 3-table + 401-penalty 2-generation rate limiters (spec 4.3).
+//! Isolated 4-table (`a`, `b`, `c`, `webhook`) + 401-penalty 2-generation rate limiters (spec 4.3).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -226,11 +226,12 @@ impl RateTable {
     }
 }
 
-/// All four tables, each behind its own lock.
+/// All five rate-limit tables, each behind its own lock.
 pub struct RateLimiter {
     a: Mutex<RateTable>,
     b: Mutex<RateTable>,
     c: Mutex<RateTable>,
+    webhook: Mutex<RateTable>,
     penalty: Mutex<RateTable>,
 }
 
@@ -240,6 +241,7 @@ impl RateLimiter {
             a: Mutex::new(RateTable::new(300, 160, 600, now)),
             b: Mutex::new(RateTable::new(600, 120, 20_000, now)),
             c: Mutex::new(RateTable::new(300, 120, 2_000, now)),
+            webhook: Mutex::new(RateTable::new(300, 30, 600, now)),
             penalty: Mutex::new(RateTable::new(120, 30, 2_000, now)),
         }
     }
@@ -257,6 +259,9 @@ impl RateLimiter {
     }
     pub fn charge_c(&self, now: i64, client: &(String, String)) -> bool {
         Self::lock(&self.c).charge(now, client, 0)
+    }
+    pub fn charge_webhook(&self, now: i64, client: &(String, String)) -> bool {
+        Self::lock(&self.webhook).charge(now, client, 0)
     }
     pub fn penalty_allowed(&self, now: i64, client: &(String, String)) -> bool {
         Self::lock(&self.penalty).penalty_allowed(now, client)

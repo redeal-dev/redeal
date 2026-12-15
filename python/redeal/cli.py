@@ -210,8 +210,11 @@ def _parser():
     parser.add_argument("--version", action="store_true")
     subs, sub_p = parser.add_subparsers(dest="command"), common(True)
     opt = lambda p, s, **k: [p.add_argument(f, **k) for f in s.split()]
-    ps = {n: subs.add_parser(n, parents=[sub_p]) for n in "create inspect cancel seal wait reveal cert status verify".split()}  # noqa: SIM905
-    for n in ("inspect", "cancel", "seal", "wait", "reveal"):
+    ps = {
+        n: subs.add_parser(n, parents=[sub_p])
+        for n in ["create", "inspect", "cancel", "seal", "wait", "reveal", "cert", "webhook", "status", "verify"]
+    }
+    for n in ("inspect", "cancel", "seal", "wait", "reveal", "webhook"):
         opt(ps[n], "deal_id")
         opt(ps[n], "--token --token-file")
     p = ps["create"]
@@ -243,6 +246,9 @@ def _parser():
     opt(ps["verify"], "cert_file")
     opt(ps["verify"], "--pubkey", action="append", dest="pubkey")
     opt(ps["verify"], "--pubkey-file --replay")
+    opt(ps["webhook"], "--url --secret --secret-file")
+    opt(ps["webhook"], "--event", action="append", dest="events")
+    opt(ps["webhook"], "--delete", action="store_true")
     return parser
 
 
@@ -328,20 +334,46 @@ def _seal(client, args, state_dir):
 def _wait(client, args, state_dir):
     a, c = args, client
     if a.until == "REVEALING":
-        deadline = _deadline(3600.0 if a.timeout is None else a.timeout)
+        deadline, last_state = _deadline(3600.0 if a.timeout is None else a.timeout), None
         while True:
-            deal = c._retry(lambda: c.get_deal(a.deal_id, a.token), deadline=deadline)
-            data = deal if isinstance(deal, dict) else _dict_of(deal)
-            check_terminal(data.get("state"))
-            if data.get("state") in ("REVEALING", "CERTIFIED", "VOID"):
-                return _print(data, a.json) or (2 if data.get("state") == "VOID" else 0)
+            wait_args, t0 = {}, time.monotonic()
+            if last_state in ("OPEN", "COMMITTING"):
+                rem = (deadline - t0) if deadline is not None else 25.0
+                if rem >= 1.5:
+                    wait_args = {"after_state": last_state, "wait_s": min(25, max(1, int(rem)))}
+            deal = c._retry(lambda wa=wait_args: c.get_deal(a.deal_id, a.token, **wa), deadline=deadline)
+            elapsed, data = time.monotonic() - t0, deal if isinstance(deal, dict) else _dict_of(deal)
+            state = data.get("state")
+            check_terminal(state)
+            if state in ("REVEALING", "CERTIFIED", "VOID"):
+                return _print(data, a.json) or (2 if state == "VOID" else 0)
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("wait timed out")
-            c._sleep(None, deadline)
+            prev_state, last_state = last_state, state
+            if not wait_args or (state == prev_state and elapsed < 0.5):
+                c._sleep(None, deadline)
     cert = c.wait_certificate(
         a.deal_id, a.token, receipt=_pick_receipt(a, state_dir), auto_reveal=not a.no_auto_reveal, timeout_s=a.timeout
     )
     return _print(cert, a.json) or _code(cert)
+
+
+def _webhook(client, args):
+    a = args
+    if bool(a.delete) == bool(a.url is not None):
+        raise ValueError("specify either --url or --delete")
+    if a.delete:
+        if a.secret is not None or a.secret_file is not None or a.events:
+            raise ValueError("--secret/--event cannot be combined with --delete")
+        return _print(client.delete_webhook(a.deal_id, a.token), a.json) or 0
+    secret = None
+    env_secret = os.environ.get("REDEAL_WEBHOOK_SECRET")
+    if a.secret is not None or a.secret_file is not None or env_secret is not None:
+        if env_secret is not None and not env_secret.strip() and a.secret is None and a.secret_file is None:
+            raise ValueError("invalid REDEAL_WEBHOOK_SECRET")
+        secret = _resolve_secret(a.secret, a.secret_file, "REDEAL_WEBHOOK_SECRET", "secret")
+    res = client.register_webhook(a.deal_id, a.token, a.url, secret=secret, events=a.events)
+    return _print(res, a.json) or 0
 
 
 def _reveal(client, args, state_dir):
@@ -409,13 +441,13 @@ def main(argv=None, client_factory=None):
     except SystemExit as e:
         return 1 if e.code else 0
     if getattr(args, "version", False):
-        return print("redeal 2.0.1") or 0
+        return print("redeal 2.1.0") or 0
     if not getattr(args, "command", None):
         return parser.print_help() or 1
     if args.command == "verify":
         return _verify(args)
     try:
-        if args.command in ("inspect", "cancel", "seal", "wait", "reveal"):
+        if args.command in ("inspect", "cancel", "seal", "wait", "reveal", "webhook"):
             args.token = _resolve_secret(args.token, args.token_file, "REDEAL_TOKEN", "token")
         state_dir = Path(_nonempty(args.state_dir)) if getattr(args, "state_dir", None) is not None else _state_default()
         client = (client_factory or (lambda url: RedealClient(base_url=url)))(args.base_url or "https://redeal.dev")
@@ -427,6 +459,7 @@ def main(argv=None, client_factory=None):
             "wait": lambda: _wait(client, args, state_dir),
             "reveal": lambda: _reveal(client, args, state_dir),
             "cert": lambda: _cert(client, args, state_dir),
+            "webhook": lambda: _webhook(client, args),
             "status": lambda: _print(client.status(), args.json) or 0,
         }.get(args.command)
         return fn() if fn else 1

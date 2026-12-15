@@ -77,6 +77,8 @@ verify the SHA-256 of the **raw 1,952-byte decoded key** (`pk[8:]` above) equals
 - **`settle.v1`** (double-blind midpoint): create with `--buyer <label> --seller <label>` and `--params '{"unit":"USD_CENTS"}'`; both roles seal `{"bound": <int>}` via `--input-stdin` (plus `--expect-mechanism settle.v1 --expect-role <buyer|seller> --expect-unit USD_CENTS`, or `--no-expect`).
 - **`flip.v1`** (sealed coinflip/sampling): create with `--party ...` (optional `candidates`/`pick` in `--params`); parties seal with `--auto-nonce` (plus `--expect-mechanism flip.v1` or `--no-expect`).
 - **Cancel (creator, while `OPEN`):** `REDEAL_TOKEN="$CREATOR_TOKEN" uvx redeal cancel "$DEAL_ID"` (or `--token-file`).
+- **Long-poll & signed webhooks:** `GET /v1/deals/{deal_id}?after_state=<STATE>&wait_s=<1..25>` holds until state changes (`redeal wait` uses this automatically). Register a subscriber webhook via `REDEAL_TOKEN="$TOKEN" uvx redeal webhook "$DEAL_ID" --url https://hooks.example.com/cb` (returns 64-hex HMAC secret; verify `X-Redeal-Signature: sha256=<hex>` over `"<ts>.<raw_body>"` using `redeal.verify_webhook_signature`) or delete with `--delete`.
+- **Local MCP server (`redeal-mcp`):** Run from PyPI once published (`uvx redeal-mcp`) or directly from source (`uvx --from git+https://github.com/redeal-dev/redeal#subdirectory=mcp redeal-mcp`) over stdio for MCP-native agent clients (keeps bearer tokens & salts in `0600` `~/.config/redeal/mcp-vault.json`, verifies certificates against the bundled pinned pubkey, and quarantines untrusted deal strings).
 - Pass `--base-url <url>` for non-default endpoints; full HTTP schema is at `/openapi.json`.
 
 ## Secrets discipline

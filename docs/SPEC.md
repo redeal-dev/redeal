@@ -12,7 +12,7 @@ Redeal v2 is a **neutral, zero-disk-retention (for private offers), sealed clear
 2. **Deterministic, un-riggable resolution:** A tiny, pure, open-source Rust engine computes outcomes using exact integer arithmetic — no AI/ML, no floats, no discretionary judging.
 3. **Trivial, quantum-resistant offline verification:** Every deal emits a self-contained JSON certificate signed with **FIPS 204 `ML-DSA-65`**, verifiable 100% offline with zero network calls or API keys.
 
-**Commercial wedge (`auction.v1` first):** Launch positioning leads with **First-Price Sealed-Bid RFQs & Quote Clearing** (`auction.v1`, optional `bound`, `min_commits` defaulting to `2`) — the one mechanism with asymmetric 1-to-N buyer pull and immediate B2B + agent utility — while keeping `settle.v1` (bilateral double-blind midpoint) and `flip.v1` (instant sealed-nonce coinflip/sampling) inside the same ~220-LOC core engine. *(v2.0 uses agent/buyer polling with no outbound server email or webhook notifications; async human reveal pings are deferred to v2.1.)*
+**Commercial wedge (`auction.v1` first):** Launch positioning leads with **First-Price Sealed-Bid RFQs & Quote Clearing** (`auction.v1`, optional `bound`, `min_commits` defaulting to `2`) — the one mechanism with asymmetric 1-to-N buyer pull and immediate B2B + agent utility — while keeping `settle.v1` (bilateral double-blind midpoint) and `flip.v1` (instant sealed-nonce coinflip/sampling) inside the same ~220-LOC core engine. *(v2.1 adds `?after_state=&wait_s=` long-poll wakeups, the `redeal-mcp` local stdio MCP server, and opt-in signed transition webhooks isolated in the `notifier` sidecar.)*
 
 ### 1.2 Core Posture & Honest Trust Boundary (Non-Negotiable)
 1. **Pure deterministic engine:** Zero AI/ML, zero floats, zero rational-arithmetic dependencies, zero external price feeds, zero I/O, zero wall-clock reads, zero `HashMap`/`HashSet` iteration in `engine/`. Exact `i64`/`i128` integer arithmetic only.
@@ -38,13 +38,17 @@ Redeal v2 is a **neutral, zero-disk-retention (for private offers), sealed clear
                        ▼  HTTPS (Caddy DNS-only, TLS 1.3 X25519MLKEM768 preferred)
                        │  Caddy file_server -> /, /d/, /c/, /skill.md, /openapi.json, @noble/post-quantum
 ┌────────────────────────────────────────────────────────────────────────────┐
-│  server (Single Rust Axum Binary — <= 1,850 non-test LOC)                 │
-│   ├─ routes.rs     7 /v1/ JSON endpoints (strict raw-bytes; zero axum::Json)│
+│  server (Single Rust Axum Binary — <= 2,800 non-test LOC)                 │
+│   ├─ routes.rs     9 /v1/ JSON endpoints (strict raw-bytes; zero axum::Json)│
 │   ├─ service.rs    Deal lifecycle, 256-shard locks, lock-free KMS spawn    │
+│   ├─ longpoll.rs   LongPollHub bounded state-transition wakeups            │
+│   ├─ webhook.rs    SSRF-hardened URL validator & canonical event payloads  │
+│   ├─ outbox.rs     Non-blocking FIFO writer to webhook_outbox.db           │
 │   ├─ signer.rs     CertSigner enum (AWS KMS ML_DSA_65 / local ml-dsa dev)  │
-│   ├─ ratelimit.rs  Isolated 3-table + 401-penalty 2-gen limiters         │
-│   └─ db.rs         Concrete rusqlite WAL via spawn_blocking (1 table)      │
+│   ├─ ratelimit.rs  Isolated 4-table + 401-penalty 2-gen limiters           │
+│   └─ db.rs         Concrete rusqlite WAL via spawn_blocking (2 tables)     │
 └──────────────────────────────────┬─────────────────────────────────────────┘
+                                   │ (optional webhook_outbox.db -> notifier/ <= 950 LOC)
                                    ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
 │  engine (Pure Rust Crate — <= 1,280 non-test LOC)                          │
@@ -57,8 +61,8 @@ Redeal v2 is a **neutral, zero-disk-retention (for private offers), sealed clear
 
 - **Canonical single origin:** `https://redeal.dev` serves both `/v1/*` (reverse-proxied to `127.0.0.1:8080`) and static `/`, `/d/`, `/c/`, `/skill.md`, `/openapi.json`, and vendored `@noble/post-quantum` via Caddy `file_server` (zero static asset bloat inside the Rust binary). `api.redeal.dev/v1/*` shares identical Caddy security headers and rate-limit proxy rules.
 
-### 2.2 Exact SQLite DDL (`deals` Table) & Durability
-Concrete `rusqlite` (`0.32`, `bundled` feature) using `:memory:` in tests. All blocking SQLite I/O runs via `tokio::task::spawn_blocking` (or a dedicated single-writer DB thread) so `fsync` never stalls Tokio async workers.
+### 2.2 Exact SQLite DDL (`deals` & `webhook_subs` Tables) & Durability
+Concrete `rusqlite` (`0.32`, `bundled` feature; `server/` adds `limits` solely for outbox length bounding) using `:memory:` in tests. All blocking SQLite I/O runs via `tokio::task::spawn_blocking` (or a dedicated single-writer DB thread for `webhook_outbox.db`) so `fsync` never stalls Tokio async workers. Non-memory `redeal.db` is restricted to `0600`.
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -95,7 +99,22 @@ CREATE INDEX IF NOT EXISTS idx_deals_reveal_due
 
 CREATE INDEX IF NOT EXISTS idx_deals_prunable
     ON deals(prunable_at) WHERE state IN ('CANCELLED','EXPIRED') AND prunable_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS webhook_subs (
+    deal_id        TEXT NOT NULL,
+    subscriber_key TEXT NOT NULL,
+    target_url     TEXT NOT NULL,
+    secret_hex     TEXT NOT NULL,
+    events_json    TEXT NOT NULL,
+    created_at     INTEGER NOT NULL,
+    PRIMARY KEY (deal_id, subscriber_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_subs_deal
+    ON webhook_subs(deal_id);
 ```
+
+When `--outbox-db <path>` is configured, a separate non-blocking FIFO writer thread maintains `webhook_outbox.db` (`WAL`, `NO_CKPT_ON_CLOSE`, `SQLITE_LIMIT_LENGTH=65536`, optional `0660` via `--outbox-group-rw`). An isolated `notifier` sidecar drains `webhook_outbox`, resolves DNS asynchronously with strict non-global IP/SSRF blocking, and delivers `X-Redeal-Signature: sha256=<hex>` (`HMAC-SHA256("<ts>.<body_json>")`) without adding outbound HTTP to `server/`.
 
 - **`parties_json` row schema:** JSON array ordered by `index` (`0..N-1`):
   `[{"index": 0, "label": "...", "role": "buyer"?, "committed": false, "commitment": "sha256:..."?, "did_not_bid": false, "ever_revealed": false, "invite_token_hash": "<64 lowercase hex>"}]`
@@ -121,7 +140,7 @@ CREATE INDEX IF NOT EXISTS idx_deals_prunable
   - **`tick_check(now)` strict evaluation order:**
     1. If `state == REVEALING && ram.reveals.len() == active_count`: trigger KMS certification **first** (preserving `reveals_closed_at`, never expiring a completed deal on transient KMS 503).
     2. Else if `ram.void_initiated || (ram.reveals.len() < active_count && now > reveal_deadline)`: if `ram.void_initiated` or any active party (`did_not_bid == false`) has `ever_revealed == false` → issue/retry `VOID` cert (under `signing_in_flight.is_none() && now >= ram.next_kms_retry_at`) naming **only** `ever_revealed == false` active parties; if all active parties have `ever_revealed == true` (crash wiped RAM) → transition to `EXPIRED` (`prunable_at = now + 604_800`, zero blame).
-- **Telemetry & memory hygiene:** Use **one** shared `read_limited_bytes(body: axum::body::Body, max: usize, zeroize: bool)` helper via `axum::body::HttpBody::poll_frame` (`std::future::poll_fn`) across all 4 `POST` routes strictly **after** `X-Real-IP`, Table A Phase 1 / pre-auth + `401`-penalty + Table B, and `Content-Type` checks (`64 KB` on `/deals`, `4 KB` on `/commit`, `/cancel`, `/reveal`; never `to_bytes`): skip non-data HTTP trailer frames (`let Ok(data) = frame.into_data() else { continue; };`), check `buf.len().saturating_add(chunk.len()) > max` **before** `buf.extend_from_slice` (returning JSON `413 PAYLOAD_TOO_LARGE` without reallocation), map stream errors to `400 INVALID_JSON`, and on `POST /cancel` reject an invalid present `Content-Type` (`415`) *before* reading `<= 4 KB` (if `Content-Type` is absent, read `<= 4 KB` and return `415` when `!bytes.is_empty()`). On `/reveal`, pre-allocate `Zeroizing::new(Vec::with_capacity(4096))` (eliminating incremental `Vec` reallocations that leak freed slices) and canonicalize `input` via `CanonValue::write_jcs(&self, out: &mut Vec<u8>)` directly into `Zeroizing<Vec<u8>>`; derive `Zeroize + ZeroizeOnDrop` on `CanonValue` / `CanonField`; zeroize temporary `flip.v1` entropy preimages and temporary parsed buffers; never log request bodies or `Authorization` headers; never echo user input/salt substrings in `400` error messages.
+  - `read_into(body: axum::body::Body, max: usize, buf: &mut Vec<u8>)` helper via `axum::body::HttpBody::poll_frame` (`std::future::poll_fn`) across all `POST`/`PUT` routes strictly **after** `X-Real-IP`, Table A Phase 1 / pre-auth + `401`-penalty + Table B/webhook, and `Content-Type` checks (`64 KB` on `/deals`, `4 KB` on `/commit`, `/cancel`, `/reveal`, `/webhook`; never `to_bytes`): skip non-data HTTP trailer frames (`let Ok(data) = frame.into_data() else { continue; };`), check `buf.len().saturating_add(chunk.len()) > max` **before** `buf.extend_from_slice` (returning JSON `413 PAYLOAD_TOO_LARGE` without reallocation), map stream errors to `400 INVALID_JSON`, and on `POST /cancel` reject an invalid present `Content-Type` (`415`) *before* reading `<= 4 KB` (if `Content-Type` is absent, read `<= 4 KB` and return `415` when `!bytes.is_empty()`). On `/reveal` and `/webhook`, pre-allocate `Zeroizing::new(Vec::with_capacity(4096))` (eliminating incremental `Vec` reallocations that leak freed slices) and canonicalize `input` via `CanonValue::write_jcs(&self, out: &mut Vec<u8>)` directly into `Zeroizing<Vec<u8>>`; derive `Zeroize + ZeroizeOnDrop` on `CanonValue` / `CanonField`; zeroize temporary `flip.v1` entropy preimages and temporary parsed buffers; never log request bodies or `Authorization` headers; never echo user input/salt substrings in `400` error messages.
 
 ---
 
@@ -196,16 +215,17 @@ CANCELLED                                                                       
 ### 4.2 TTL Deadlines
 - `POST /v1/deals` accepts **only** integer `commit_ttl_s` (`>= 10`s) and `reveal_ttl_s` (`>= 30`s; recommended `>= 300`s for agents, `>= 86_400`s for human RFQs; `commit_ttl_s + reveal_ttl_s <= 90 days`), resolved via checked `i128` against server UTC `now`. Deadline missed strictly when `now > deadline`.
 
-### 4.3 Auth, Caddy Hardening & Isolated 3-Table + `401`-Penalty Rate Limits
-- **Auth (`before` shard lock / `tick_check`):** Missing/unknown token or unknown `deal_id` → `401 UNAUTHORIZED`; wrong role (`creator_token` on `/commit` or `/reveal`; `invite_token` on `/cancel`) → `403 FORBIDDEN`. (`GET /v1/certificates/{cert_id}` validates `^c_[0-9a-f]{64}$` before SQLite lookup and returns fast `404 CERT_NOT_FOUND` on malformed IDs.)
+### 4.3 Auth, Caddy Hardening & Isolated 4-Table + `401`-Penalty Rate Limits
+- **Auth (`before` shard lock / `tick_check`):** Missing/unknown token or unknown `deal_id` → `401 UNAUTHORIZED`; wrong role (`creator_token` on `/commit` or `/reveal`; `invite_token` on `/cancel`) → `403 FORBIDDEN`. (`GET /v1/certificates/{cert_id}` validates `^c_[0-9a-f]{64}$` before SQLite lookup and returns fast `404 CERT_NOT_FOUND` on malformed IDs.) `GET /v1/deals/{id}?after_state=<STATE>&wait_s=<1..=25>` subscribes to `LongPollHub` (capped at `512` concurrent waiters; woken immediately on state transition, next deadline expiry, or shutdown) after a single Table B charge. `PUT`/`DELETE /v1/deals/{id}/webhook` use an isolated 5th `webhook` `RateTable` (each caller manages only its own `creator` or `party:<idx>` subscription; outbound HTTP stays strictly out of `server/`).
+- **Caddy query redaction:** Both `redeal.dev`, `api.redeal.dev`, and `stage.redeal.dev` include `/v1/deals/*/webhook` in `@small` (`4KiB`) and scrub sensitive/long-poll query params in `request>uri` access logs.
 - **Natural idempotency & state-first validation (every mutating route runs `tick_check(now)` first under shard lock):**
   - `POST /cancel`: `OPEN -> CANCELLED` (`200`); `CANCELLED -> 200`; else `409 INVALID_STATE` (`DEAL_EXPIRED` / `DEAL_VOID`). Empty body is exempted from `415 UNSUPPORTED_MEDIA_TYPE`.
   - `POST /commit`: Runs `tick_check(now)` first under shard lock (transitioning any expired `OPEN` / `COMMITTING` deals). Only `OPEN | COMMITTING | REVEALING | CERTIFIED` may return `200` on matching stored `commitment` (and only when `did_not_bid == false`). Any new or mismatched commit in `OPEN | COMMITTING` after `tick_check` is checked strictly in `OPEN | COMMITTING` (`ALREADY_COMMITTED` on mismatch in `OPEN | COMMITTING`); `VOID | EXPIRED | CANCELLED` (and `did_not_bid` or non-matching commits in `REVEALING+`) return `409 DEAL_VOID` / `DEAL_EXPIRED` / `INVALID_STATE`.
   - `POST /reveal`: Runs `tick_check(now)` first under shard lock: `OPEN | COMMITTING | CANCELLED` (or `did_not_bid == true`) → `409 INVALID_STATE`; `EXPIRED` → `409 DEAL_EXPIRED`; `VOID` → `409 DEAL_VOID`; active `VOID` KMS initiation/backoff (`ram.void_initiated` or `signing_in_flight == Some(SigningKind::Void)` or `now > reveal_deadline && ram.reveals.len() < active_count`) → `503 SIGNER_UNAVAILABLE` (with `Retry-After`). Only in un-expired `REVEALING | CERTIFIED` validate salt (`INVALID_SALT`), schema (`INVALID_INPUT`), and commitment (`COMMITMENT_MISMATCH`). In `REVEALING`, persist `ever_revealed`, insert RAM, and when `ram.reveals.len() == active_count` trigger/join KMS signing via `ram.waiters` (or return `503 SIGNER_UNAVAILABLE` if `now < ram.next_kms_retry_at`). In `CERTIFIED`, return `200` without touching `ram.reveals`.
 - **Caddy & HTTP hardening:**
-  - Both `redeal.dev` and `api.redeal.dev` set `header_up X-Real-IP {remote_host}`, `header_up -X-Forwarded-For`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff`, strict CSP (`default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'`, zero `'unsafe-inline'`), `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and `request_body { max_size 64KB }` (`4KB` on `/commit`, `/reveal`, `/cancel` — enforced in Rust strictly by `read_limited_bytes` via `HttpBody::poll_frame` returning JSON `413 PAYLOAD_TOO_LARGE`).
-  - Match `Content-Type` ASCII case-insensitively with optional `;` whitespace requiring media type `application/json` (and `charset=utf-8` if charset parameter is present, else `415 UNSUPPORTED_MEDIA_TYPE`) on `POST` endpoints with bodies (empty-body `POST /cancel` exempt); forbid wildcard CORS on `/v1/deals/*`; redact `/v1/certificates/*` and `/c/*` path suffixes in Caddy access logs.
-- **Isolated 3-table + `401`-penalty rate limits (`ratelimit.rs` — one parameterized `RateTable` struct):**
+  - Both `redeal.dev` and `api.redeal.dev` set `header_up X-Real-IP {remote_host}`, `header_up -X-Forwarded-For`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff`, strict CSP (`default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'`, zero `'unsafe-inline'`), `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and `request_body { max_size 64KB }` (`4KB` on `/commit`, `/reveal`, `/cancel`, and `/webhook` — enforced in Rust strictly by `read_into` via `HttpBody::poll_frame` returning JSON `413 PAYLOAD_TOO_LARGE`).
+  - Match `Content-Type` ASCII case-insensitively with optional `;` whitespace requiring media type `application/json` (and `charset=utf-8` if charset parameter is present, else `415 UNSUPPORTED_MEDIA_TYPE`) on `POST`/`PUT` endpoints with bodies (empty-body `POST /cancel` and `DELETE /webhook` exempt); forbid wildcard CORS on `/v1/deals/*`; redact `/v1/certificates/*` and `/c/*` path suffixes in Caddy access logs.
+- **Isolated 4-table + `401`-penalty rate limits (`ratelimit.rs` — one parameterized `RateTable` struct):**
   - Requires `Option<ConnectInfo<SocketAddr>>`: in prod (`!dev_mode`), remote socket must be loopback (`500 INTERNAL_ERROR` otherwise) with **exact `X-Real-IP` header count `== 1`** and valid IP syntax (`500 INTERNAL_ERROR` if missing/multiple/malformed proxy header; tests inject loopback). Normalize the extracted IP via `IpAddr::to_canonical()` before masking (`/24`/`/32` IPv4 vs `/40`/`/48` IPv6) so IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) mask accurately as IPv4.
   - Each `60s` 2-gen `RateTable` swaps two distinct `curr`/`prev` maps per generation (plus its rotating `curr`/`prev` global counters), preventing expired prior-minute entries from staying pinned.
   - **Pre-auth ordering on `/v1/deals/{id}/*` (eliminates pre-auth `401` `VOID`-griefing & un-throttled SQLite lookups):**
@@ -218,6 +238,7 @@ CANCELLED                                                                       
       - *Phase 2 (post-parse, before SQLite write):* Charge remaining `parties.len() + payload_bytes / 1024` against `prefix_map` (`300`) and `client_map` (`160`), then increment Table A's 2-gen global counter by `1 + dynamic` **only after** prefix and client checks pass.
     - **Table B (authenticated deal protocol `/v1/deals/{id}`, `/cancel`, `/commit`, `/reveal`):** Read-only 2-gen global check (`20,000` req/min — unaffected by unauth GET or `401` floods!), `/24` (`/40`) prefix cap (`600` req/min) checked & charged *before* client slot allocation, `/32` (`/48`) client cap (`120` req/min). On either prefix-map or client-map `16,384`-slot saturation, fall back to Table B's 2-gen global ceiling; increment Table B's 2-gen global counter only after prefix and client pass.
     - **Table C (unauthenticated `GET /v1/status`, `GET /v1/certificates/{cert_id}`, plus malformed-auth rejections):** Completely isolated from Table B. Read-only 2-gen global check (`2,000` req/min), `/24` (`/40`) prefix cap (`300` req/min), `/32` (`/48`) client cap (`120` req/min; fall back to global ceiling on prefix-map or client-map slot saturation), increment global counter only after prefix and client pass.
+    - **Webhook Table (`PUT`/`DELETE /v1/deals/{id}/webhook`):** Isolated 5th `RateTable` (`300` req/min per `/24` IPv4 or `/40` IPv6 prefix, `30` req/min per `/32` IPv4 or `/48` IPv6 client, `600` req/min global).
 
 ---
 
@@ -328,17 +349,19 @@ CANCELLED                                                                       
 
 ---
 
-## 7. Minimal REST API Surface (7 `/v1/` Endpoints) & Closed Error Catalog
+## 7. Minimal REST API Surface (9 `/v1/` Endpoints) & Closed Error Catalog
 
 | # | Method & Path | Auth | Contract |
 |---|---|---|---|
 | 1 | `POST /v1/deals` | None (isolated rate limit) | Accepts `{mechanism, parties, params, commit_ttl_s, reveal_ttl_s, terms_hash?, external_ref?}`. Returns `201 {deal_id, state, server_now, creator_token, commit_deadline, reveal_deadline, parties: [{index, label, role?, invite_token}]}`. |
-| 2 | `GET /v1/deals/{id}` | `Bearer <creator_or_invite_token>` | Runs `tick_check(now)`. Returns `{deal_id, mechanism, params, terms_hash?, external_ref?, state, server_now, commit_deadline, reveal_deadline, commits_closed_at?, next_deadline?, your_party_index?, cert_id?, parties: [{index, label, role?, committed, did_not_bid, revealed, commitment?}]}`. |
+| 2 | `GET /v1/deals/{id}` | `Bearer <creator_or_invite_token>` | Runs `tick_check(now)`; optional `?after_state=<STATE>&wait_s=<1..=25>` long-poll. Returns `{deal_id, mechanism, params, terms_hash?, external_ref?, state, server_now, commit_deadline, reveal_deadline, commits_closed_at?, next_deadline?, your_party_index?, cert_id?, parties: [{index, label, role?, committed, did_not_bid, revealed, commitment?}]}`. |
 | 3 | `POST /v1/deals/{id}/cancel` | `Bearer <creator_token>` | Cancels `OPEN` deal -> `200 {deal_id, state: "CANCELLED"}`. Else `409`. |
 | 4 | `POST /v1/deals/{id}/commit` | `Bearer <invite_token>` | Body `{commitment}`. Returns `200 {deal_id, state, cert_id?, next_deadline?}`. |
 | 5 | `POST /v1/deals/{id}/reveal` | `Bearer <invite_token>` | Body `{input, salt}`. Returns `200 {deal_id, state, cert_id?, next_deadline?}`. |
-| 6 | `GET /v1/certificates/{cert_id}` | None | Serves signed v2 cert JSON (`404 CERT_NOT_FOUND` if unknown). |
-| 7 | `GET /v1/status` | None | Serves `{version, now_utc, current_pubkey, legacy_pubkeys: [{pubkey, retired_at?}]}`. |
+| 6 | `PUT /v1/deals/{id}/webhook` | `Bearer <creator_or_invite_token>` | Body `{url, secret?, events?}` (HTTPS only, SSRF-validated). Registers caller's webhook (`503 WEBHOOKS_DISABLED` when outbox unconfigured). |
+| 7 | `DELETE /v1/deals/{id}/webhook` | `Bearer <creator_or_invite_token>` | Removes caller's webhook subscription on this deal (`200 {deal_id, subscriber, deleted}`). |
+| 8 | `GET /v1/certificates/{cert_id}` | None | Serves signed v2 cert JSON (`404 CERT_NOT_FOUND` if unknown). |
+| 9 | `GET /v1/status` | None | Serves `{version, now_utc, current_pubkey, legacy_pubkeys: [{pubkey, retired_at?}]}`. |
 
 *(Static Caddy `file_server` surfaces at root: `GET /`, `GET /d/`, `GET /d/{deal_id}`, `GET /c/`, `GET /c/{cert_id}`, `GET /skill.md`, `GET /openapi.json`.)*
 
@@ -362,11 +385,12 @@ CANCELLED                                                                       
 | `409` | `ALREADY_COMMITTED` | Different `commitment` submitted when already committed |
 | `409` | `DEAL_EXPIRED` | Deal already transitioned to `EXPIRED` |
 | `409` | `DEAL_VOID` | Deal already transitioned to `VOID` |
-| `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds `64 KB` (`/deals`) or `4 KB` (`/commit`, `/reveal`, `/cancel`) |
-| `415` | `UNSUPPORTED_MEDIA_TYPE` | Missing `application/json` `Content-Type` on `POST` (empty-body `/cancel` exempt) |
+| `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds `64 KB` (`/deals`) or `4 KB` (`/commit`, `/reveal`, `/cancel`, `/webhook`) |
+| `415` | `UNSUPPORTED_MEDIA_TYPE` | Missing `application/json` `Content-Type` on `POST`/`PUT` (empty-body `/cancel` & `DELETE /webhook` exempt) |
 | `429` | `RATE_LIMITED` | Rate limit or slot cap exceeded (`Retry-After` set) |
 | `500` | `INTERNAL_ERROR` | Missing/malformed `X-Real-IP` proxy header or unexpected server/SQLite fault |
 | `503` | `SIGNER_UNAVAILABLE` | Transient AWS KMS signing failure or active `VOID` signing backoff (`Retry-After` set) |
+| `503` | `WEBHOOKS_DISABLED` | Outbound webhooks not enabled (`--outbox-db` unset on server) |
 
 ---
 
@@ -378,7 +402,8 @@ CANCELLED                                                                       
   - `Deal(deal_id: str, mechanism: str, params: dict, terms_hash: str | None, external_ref: str | None, state: str, server_now: int, commit_deadline: int, reveal_deadline: int, commits_closed_at: int | None, next_deadline: int | None, creator_token: str | None, your_party_index: int | None, cert_id: str | None, parties: list[DealParty])`
   - `SealReceipt(deal_id: str, party_index: int, invite_token: str, commitment: str, input: dict, salt: str)` with `.to_json() / .from_json()` and `.to_reveal() -> {"index": party_index, "input": input, "salt": salt}`.
 - **`RedealClient` methods (`base_url="https://redeal.dev"`):**
-  `create_deal(...)`, `get_deal(deal_id, token)`, `cancel_deal(deal_id, creator_token)`, `prepare_seal(...)`, `commit_receipt(receipt)`, `seal(...)`, `reveal(deal_id, invite_token, input, salt)`, `wait_certificate(...)`, `get_certificate(cert_id)`, `status()`, plus offline functions `verify_certificate(...)` and `verify_commitments(...)`.
+  `create_deal(...)`, `get_deal(deal_id, token, *, after_state=None, wait_s=None)`, `cancel_deal(deal_id, creator_token)`, `prepare_seal(...)`, `commit_receipt(receipt)`, `seal(...)`, `reveal(deal_id, invite_token, input, salt)`, `wait_certificate(...)`, `register_webhook(...)`, `delete_webhook(...)`, `get_certificate(cert_id)`, `status()`, plus offline functions `verify_certificate(...)`, `verify_commitments(...)`, and `verify_webhook_signature(secret_hex, timestamp, raw_body, signature_header)`.
+- **Local MCP Server (`mcp/` — `redeal-mcp` v0.1.0):** Standalone Python stdio JSON-RPC 2.0 MCP server depending only on `redeal>=2.1.0` + stdlib. Stores tokens/receipts in `0600` `~/.config/redeal/mcp-vault.json` (symlink-refusing `O_NOFOLLOW`), pins `redeal.dev` pubkey out of band, restricts `http://` strictly to loopback, quarantines untrusted metadata, and exposes 10 concise tools.
 - **Two-step & idempotent sealing:**
   - `prepare_seal(deal_id, invite_token, input, *, expect, salt=None) -> SealReceipt`: fetches `GET /v1/deals/{id}`, rejects `did_not_bid == true` or non-commit states, checks `expect` (required keyword-only; raises `ValueError` on unknown `expect` keys; allows `"mechanism"` and `"bound": None` asserting absent `bound`; checks `min_reveal_ttl_s` as `(reveal_deadline - commit_deadline) >= min_reveal_ttl_s`; sorts `expect["candidates"]` in ascending UTF-8 bytes; enforces `mechanism`, `item`, `terms_hash`, `external_ref`, `parties_count`, `min_commits`, `role`, `unit`, `direction`, `bound`, `pick`), validates `input` locally, validates caller-supplied `salt` (`16..=64`B lowercase hex) or generates 32B hex `salt` (for `flip.v1`, `input=None` auto-generates 32B hex nonce; non-`flip.v1` rejects `input=None`), computes `commitment`, returns `SealReceipt` **before** any write.
   - `commit_receipt(receipt) -> dict`: `POST /commit` with retry backoff on timeout/`429`/`503` using the exact same `receipt.commitment`.
@@ -404,6 +429,7 @@ Canonical default `--base-url https://redeal.dev` and default `--state-dir ~/.lo
 - `redeal wait <deal_id> [--token <token> | --token-file p | REDEAL_TOKEN] [--until REVEALING|TERMINAL] [--no-auto-reveal] [--state-dir p] [--receipt-file p] [--timeout 3600] [--json]` *(accepts `creator_token` for read-only polling)*
 - `redeal reveal <deal_id> [--token <token> | --token-file p | REDEAL_TOKEN] [--state-dir p] [--receipt-file p | --input-stdin (--salt <hex> | --salt-file p | REDEAL_SALT)] [--json]`
 - `redeal cert <d_or_c_id> [--token <token> | --token-file p | REDEAL_TOKEN] [--wait] [--json]`
+- `redeal webhook <deal_id> [--token <token> | --token-file p | REDEAL_TOKEN] (--url https://... [--secret <hex> | --secret-file p | REDEAL_WEBHOOK_SECRET] [--event ...]... | --delete) [--json]`
 - `redeal status [--json]`
 - `redeal verify cert.json (--pubkey mldsa65:... ... | --pubkey-file p) [--replay reveals.json] [--json]` *(`reveals.json` accepts either `index` or `party_index` keys; `--pubkey` is repeatable for key rotation; pass `--pubkey-file docs/redeal.dev.pubkey` for out-of-band pinned verification)*
 
@@ -443,23 +469,23 @@ Canonical default `--base-url https://redeal.dev` and default `--state-dir ~/.lo
 
 ### 9.2 Lean Build Order
 1. **Milestone 1:** `vectors/reference.py` + `vectors/*.json` -> pure `engine/` -> full cross-language parity.
-2. **Milestone 2:** `server/` (Axum raw-bytes + 1-table `rusqlite` via `spawn_blocking` + 256 shards + lock-free KMS `EXTERNAL_MU` + isolated 3-table + `401`-penalty `ratelimit.rs` + updated `Caddyfile`) + concurrency/KMS-smoke tests.
+2. **Milestone 2:** `server/` (Axum raw-bytes + `rusqlite` `deals`/`webhook_subs` + `webhook_outbox.db` writer + 256 shards + `LongPollHub` + lock-free KMS `EXTERNAL_MU` + isolated 5-`RateTable` `ratelimit.rs` + updated `Caddyfile`) + `notifier/` sidecar + concurrency/KMS-smoke tests.
 3. **Milestone 3:** Python SDK/CLI (`redeal`) + `SKILL.md` + `site/jcs-bigint.js` + `/d/{deal_id}` + `/c/{cert_id}` + Playwright & agent E2E.
 
 ### 9.3 Explicit Non-Goals (v2.0 Hard Fence)
 | Excluded | Reason | Re-entry Trigger |
 |---|---|---|
 | Merkle transparency log (`log_leaves`, `tree_head`, `log_proof`, `input_root`) | Un-auditable without public entries/consistency proofs | Enterprise CT-log demand |
-| `drand` / `reqwest` / `AWAITING_ENTROPY` / `webhook_url` | Zero outbound HTTP dependencies in v2.0 server | Explicit async customer pull |
+| `drand` / `AWAITING_ENTROPY` / outbound HTTP inside `server/` | Server itself executes zero outbound HTTP (`notifier/` isolates webhook HTTP) | Separate sidecar already isolates HTTP |
 | `trait Store`, `sqlx`, `Postgres`, `trait Mechanism`, `GET /v1/mechanisms`, `llms.txt`, Rust `cli/`, `key_id`, `hex` crate | Premature abstraction & duplicate surfaces | `>1,000 deals/sec` (Postgres) |
 | `auction.v1` `second_price`, `POST /v1/keys`, `Idempotency-Key` on `/deals`, `visibility: "parties"` | Commercial clarity, simplicity & cross-NAT safety | Paid API-key tiers / explicit ask |
 | Open/unsealed deals, input retention, public deal boards, TEE attestation | Privacy, focus & scope boundary | Explicit customer pull |
 
 ### 9.4 Engineering Guardrails (CI-Enforced)
-1. **Formatted non-test LOC budgets:** Format first (`cargo fmt --check`, `ruff format --check`, JS max-line-length `100` with no `;`-packed statements), then enforce non-test LOC ceilings (excluding `#[cfg(test)]` / `tests/`): `engine/src/ <= 1,280`, `server/src/ <= 1,850`, `python/redeal/ <= 1,200`, `site/` custom JS `<= 2,800` (shared `jcs-bigint.js`, excluding vendored `@noble/post-quantum`).
+1. **Formatted non-test LOC budgets:** Format first (`cargo fmt --check`, `ruff format --check`, JS max-line-length `100` with no `;`-packed statements), then enforce non-test LOC ceilings (excluding `#[cfg(test)]` / `tests/`): `engine/src/ <= 1,280`, `server/src/ <= 2,800`, `notifier/src/ <= 950`, `python/redeal/ <= 1,350`, `mcp/redeal_mcp/ <= 1,250`, `site/` custom JS `<= 2,800` (shared `jcs-bigint.js`, excluding vendored `@noble/post-quantum`).
 2. **Strict dependency allowlist:**
-   - Rust (`engine/Cargo.toml` & `server/Cargo.toml`): `engine/` uses **zero** `serde`/`serde_json` (`sha2 = "0.10"`, `sha3 = "0.10"`, `ml-dsa = "0.1"` [stable `>= 0.1.0`], `zeroize = { version = "1", features = ["derive"] }` only). `server/` adds `axum = "0.8"`, `tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }`, `rusqlite = { version = "0.32", features = ["bundled"] }`, `aws-config = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }` (using `aws_config::defaults(BehaviorVersion::latest())` in `signer.rs`), `aws-sdk-kms = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }`, `getrandom = "0.3"` (no `rand` version conflict; dev signer uses `use ml_dsa::{MlDsa65, SigningKey};`, `getrandom::fill(&mut seed)`, `SigningKey::<MlDsa65>::from_seed(&seed.into())`, and handles `Result` from `sign_deterministic(msg, b"")`), `serde = { version = "1", features = ["derive"] }` / `serde_json = "1"` (NO `arbitrary_precision`, strictly for concrete typed non-JCS/non-cert DTOs such as a `#[derive(Serialize)]` `DealParams` enum on `GET /v1/deals/{id}` and `#[derive(Deserialize)] #[serde(deny_unknown_fields)]` `LegacyKey` structs — zero `serde_json::Value` anywhere in `server/`), plus `proptest` dev-only. No `hex`, no `der`/`spki`, no `reqwest`, no `sqlx`.
-   - Python: stdlib + `cryptography >= 47.0.0` only.
+   - Rust (`engine/Cargo.toml`, `server/Cargo.toml`, `notifier/Cargo.toml`): `engine/` uses **zero** `serde`/`serde_json` (`sha2 = "0.10"`, `sha3 = "0.10"`, `ml-dsa = "0.1"` [stable `>= 0.1.0`], `zeroize = { version = "1", features = ["derive"] }` only). `server/` adds `axum = "0.8"`, `tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }`, `rusqlite = { version = "0.32", features = ["bundled", "limits"] }` (`limits` used strictly for `SQLITE_LIMIT_LENGTH` on `webhook_outbox.db`), `aws-config` / `aws-sdk-kms`, `getrandom = "0.3"`, `serde` / `serde_json` (non-cert/non-JCS DTOs only). Outbound webhook HTTP (`reqwest`, `hickory-resolver`, `hmac`, `sha2 0.11`, `url`) is strictly isolated inside `notifier/` (separate clippy/build target from `server/`). No `hex`, `der`/`spki`, or `sqlx`.
+   - Python: `redeal` uses stdlib + `cryptography >= 47.0.0` only; `redeal-mcp` uses stdlib + `redeal >= 2.1.0` only.
    - Browser JS: zero external CDN scripts; vendored self-contained ESM bundle of `@noble/post-quantum >= 0.5.0` (bundling `@noble/hashes`) with pinned SHA-256 hash.
-3. **Compiler & static CI lints:** `#![forbid(unsafe_code)]`; `#![deny(clippy::float_arithmetic, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]` inside `engine/`; CI grep banning `#[allow(clippy::` outside `#[cfg(test)]`, banning `serde_json::Value`, `serde_json::json!`, and `axum::Json` everywhere in `engine/` and `server/`, banning `serde_json::from_` in `server/src/routes.rs` (all HTTP request inputs parse strictly via `engine::canon`), banning `serde_json::to_` in `engine/` and on cert/JCS/commitment paths (`cert.rs`, `canon.rs`, `mechanism.rs`, signing/commitment helpers — while permitting `serde_json::to_vec` / `serde_json::to_string` on typed `#[derive(Serialize)]` non-JCS/non-cert HTTP response DTOs like `DealParams` / `DealResponse` / `ApiError`), banning `to_bytes` across `server/` `POST` handlers (`read_limited_bytes` uses `HttpBody::poll_frame`), banning `HashMap`/`HashSet`/`std::time`/`println!` inside `engine/`, and banning body/`Authorization` logging in `server/`. *(In `server/`, keep all 4 rate-limit tables on one parameterized `RateTable` struct, use `std::sync::Mutex` for `ActiveDealRam`, `tokio::sync::Mutex` for the 256 shards, and `std::array::from_fn` for the 256 shards.)*
+3. **Compiler & static CI lints:** `#![forbid(unsafe_code)]`; `#![deny(clippy::float_arithmetic, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]` inside `engine/`; CI grep banning `#[allow(clippy::` outside `#[cfg(test)]`, banning `serde_json::Value`, `serde_json::json!`, and `axum::Json` everywhere in `engine/` and `server/`, banning `serde_json::from_` in `server/src/routes.rs` (all HTTP request inputs parse strictly via `engine::canon`), banning `serde_json::to_` in `engine/` and on cert/JCS/commitment paths (`cert.rs`, `canon.rs`, `mechanism.rs`, signing/commitment helpers — while permitting `serde_json::to_vec` / `serde_json::to_string` on typed `#[derive(Serialize)]` non-JCS/non-cert HTTP response DTOs like `DealParams` / `DealResponse` / `ApiError`), banning `to_bytes` across `server/` `POST` handlers (`read_into` uses `HttpBody::poll_frame`), banning `HashMap`/`HashSet`/`std::time`/`println!` inside `engine/`, and banning body/`Authorization` logging in `server/`. *(In `server/`, keep all 5 `RateTable`s on one `RateLimiter` struct, use `std::sync::Mutex` for `ActiveDealRam`, `tokio::sync::Mutex` for the 256 shards, and `std::array::from_fn` for the 256 shards.)*
 4. **Zero speculative abstractions:** One trait/enum boundary only (`CertSigner` enum for local `ml-dsa` vs AWS KMS); concrete `db.rs`, concrete `enum Mechanism`, zero unused config knobs or dead fields.

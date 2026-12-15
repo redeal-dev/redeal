@@ -62,7 +62,7 @@ jobs:
           assert py_ver == ver, f"pyproject.toml {py_ver!r} != tag {ver!r}"
 
           if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", ver):
-              for crate in ("engine/Cargo.toml", "server/Cargo.toml"):
+              for crate in ("engine/Cargo.toml", "server/Cargo.toml", "notifier/Cargo.toml"):
                   with open(crate, "rb") as fh:
                       c_ver = tomllib.load(fh)["package"]["version"]
                   assert c_ver == ver, f"{crate} {c_ver!r} != tag {ver!r}"
@@ -211,12 +211,12 @@ jobs:
           rm -rf /tmp/test-venv
           python -m venv /tmp/test-venv
           /tmp/test-venv/bin/python -m pip install "pip==26.3.1"
-          /tmp/test-venv/bin/python -m pip install -e ./python "pytest==9.2.0" "ruff==0.17.7" "twine==7.0.0"
+          /tmp/test-venv/bin/python -m pip install -e ./python -e ./mcp "pytest==9.2.0" "ruff==0.17.7" "twine==7.0.0"
           /tmp/test-venv/bin/twine check --strict dist/*
           cargo metadata --locked --format-version 1 >/dev/null
           PATH="/tmp/test-venv/bin:$PATH" bash scripts/ci-check.sh
           git diff --exit-code Cargo.lock
-          /tmp/test-venv/bin/python -m pytest python/tests -q
+          /tmp/test-venv/bin/python -m pytest python/tests mcp/tests -q
           got_ver="$(/tmp/test-venv/bin/redeal --version)"
           [ "$got_ver" = "redeal $VER" ] || { echo "unexpected cli version: $got_ver"; exit 1; }
 

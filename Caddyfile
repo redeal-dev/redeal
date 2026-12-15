@@ -30,7 +30,7 @@ redeal.dev {
 		max_size 64KiB
 	}
 
-	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel
+	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel /v1/deals/*/webhook
 	request_body @small {
 		max_size 4KiB
 	}
@@ -83,6 +83,12 @@ redeal.dev {
 				request>headers>Authorization delete
 				request>headers>Referer delete
 				request>headers>Cookie delete
+				request>uri query {
+					replace after_state REDACTED
+					replace wait_s REDACTED
+					delete token
+					delete secret
+				}
 			}
 		}
 	}
@@ -108,7 +114,7 @@ api.redeal.dev {
 		max_size 64KiB
 	}
 
-	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel
+	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel /v1/deals/*/webhook
 	request_body @small {
 		max_size 4KiB
 	}
@@ -139,6 +145,12 @@ api.redeal.dev {
 				request>headers>Authorization delete
 				request>headers>Referer delete
 				request>headers>Cookie delete
+				request>uri query {
+					replace after_state REDACTED
+					replace wait_s REDACTED
+					delete token
+					delete secret
+				}
 			}
 		}
 	}
@@ -181,7 +193,7 @@ stage.redeal.dev {
 		max_size 64KiB
 	}
 
-	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel
+	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel /v1/deals/*/webhook
 	request_body @small {
 		max_size 4KiB
 	}
@@ -234,6 +246,12 @@ stage.redeal.dev {
 				request>headers>Authorization delete
 				request>headers>Referer delete
 				request>headers>Cookie delete
+				request>uri query {
+					replace after_state REDACTED
+					replace wait_s REDACTED
+					delete token
+					delete secret
+				}
 			}
 		}
 	}

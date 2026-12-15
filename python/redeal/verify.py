@@ -1,6 +1,7 @@
 """Offline ML-DSA-65 verification (spec 8.1)."""
 
 import hashlib
+import hmac
 import struct
 
 from cryptography.exceptions import InvalidSignature
@@ -407,4 +408,27 @@ def verify_commitments(cert, reveals, *, pubkeys=None):
     if outcome == "COMPUTED" and mech == "flip.v1":
         _flip_auto(value, parties, result)
     _req(_normalize(None, reveals, parties), "empty reveals")
+    return True
+
+
+def verify_webhook_signature(secret_hex, timestamp, raw_body, signature_header):
+    """Verify an X-Redeal-Signature (`sha256=<hex>`) HMAC-SHA256 webhook delivery."""
+    _req(is_lower_hex(secret_hex, 32, 32), "bad webhook secret")
+    if type(timestamp) is int and timestamp >= 0:
+        ts_bytes = str(timestamp).encode("ascii")
+    elif isinstance(timestamp, str) and timestamp.isascii() and timestamp.isdigit():
+        ts_bytes = timestamp.encode("ascii")
+    else:
+        raise ValueError("bad webhook timestamp")
+    if isinstance(raw_body, (bytes, bytearray)):
+        body_bytes = bytes(raw_body)
+    elif isinstance(raw_body, str):
+        body_bytes = raw_body.encode("utf-8")
+    else:
+        raise TypeError("bad raw_body")
+    _req(isinstance(signature_header, str) and signature_header.startswith("sha256="), "bad signature header")
+    sig_hex = signature_header[7:]
+    _req(is_lower_hex(sig_hex, 32, 32), "bad signature hex")
+    expected = hmac.new(bytes.fromhex(secret_hex), ts_bytes + b"." + body_bytes, hashlib.sha256).hexdigest()
+    _req(hmac.compare_digest(expected, sig_hex), "webhook signature mismatch")
     return True
