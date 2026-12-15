@@ -225,6 +225,8 @@ def vendor_worker(
     )
     verify_commitments(cert, [receipt.to_reveal()], pubkeys=pubkeys)
     check_cert_binding(cert, deal_id, expect, expected_labels)
+    if cert["parties"][receipt.party_index].get("label") != label:
+        raise ValueError("certificate party label mismatch")
     return label, cert
 
 
@@ -302,21 +304,17 @@ def run(args: argparse.Namespace) -> int:
         raise ValueError("party certificates diverged from creator certificate")
 
     res = creator_cert["result"]
+    if res.get("outcome") != "awarded":
+        raise ValueError(f"unexpected auction outcome: {res.get('outcome')}")
     print(f"deal_id: {deal.deal_id}")
     print(f"mechanism: {creator_cert['mechanism']}")
     print(f"terms_hash: {terms_hash}")
-    if res["outcome"] == "awarded":
-        print(
-            f"outcome: awarded | winner: {res['winner']} | "
-            f"price: {fmt_cents(res['price'])} ({res['price']} {UNIT}) | "
-            f"counts: {res['bid_count']} committed, {res['qualifying_count']} "
-            f"qualifying (<= {fmt_cents(BOUND)})"
-        )
-    else:
-        print(
-            f"outcome: {res['outcome']} | counts: {res['bid_count']} committed, "
-            f"0 qualifying (<= {fmt_cents(BOUND)})"
-        )
+    print(
+        f"outcome: awarded | winner: {res['winner']} | "
+        f"price: {fmt_cents(res['price'])} ({res['price']} {UNIT}) | "
+        f"counts: {res['bid_count']} committed, {res['qualifying_count']} "
+        f"qualifying (<= {fmt_cents(BOUND)})"
+    )
     print(f"cert_id: {creator_cert['cert_id']}")
     print(
         "verification: OK (ML-DSA-65 offline; creator + 3 vendors matched "

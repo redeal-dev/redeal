@@ -5,6 +5,7 @@ terminated in fixture teardown; never pkill by name).
 """
 
 import ast
+import errno
 import glob
 import hashlib
 import json
@@ -496,13 +497,13 @@ def test_examples_live_flow(live, tmp_path):
         "rfq_auction.py",
         ["--base-url", "https://redeal.dev", "--dev-fetch-pubkey"],
     )
-    assert p6.returncode != 0
+    assert p6.returncode != 0 and "--dev-fetch-pubkey" in p6.stderr
 
     p7 = _run_example(
         "rfq_auction.py",
         ["--base-url", "http://redeal.dev", "--pubkey-file", prod_pk_path],
     )
-    assert p7.returncode != 0
+    assert p7.returncode != 0 and "plaintext http://" in p7.stderr
 
     p8 = _run_example(
         "rfq_auction.py", ["--base-url", "https://redeal.dev/v1/"],
@@ -510,14 +511,14 @@ def test_examples_live_flow(live, tmp_path):
     assert p8.returncode != 0 and "/v1" in p8.stderr
 
     p9 = _run_example("rfq_auction.py", ["--base-url", "http://127.0.0.1:1"])
-    assert p9.returncode != 0
+    assert p9.returncode != 0 and "--pubkey-file" in p9.stderr
 
     p10 = _run_example(
         "rfq_auction.py",
         ["--base-url", "http://127.0.0.1:1",
          "--pubkey-file", str(raw_pk_path), "--dev-fetch-pubkey"],
     )
-    assert p10.returncode != 0
+    assert p10.returncode != 0 and "cannot combine" in p10.stderr
 
     p11_bound = _run_example(
         "blind_settle.py",
@@ -539,7 +540,7 @@ def test_examples_live_flow(live, tmp_path):
         "rfq_auction.py",
         ["--base-url", "http://127.0.0.1:1", "--pubkey-file", str(link_path)],
     )
-    assert p12.returncode != 0
+    assert p12.returncode != 0 and os.strerror(errno.ELOOP) in p12.stderr
 
     # AST import check: examples use stdlib + top-level public `redeal` only.
     for name in ("rfq_auction.py", "blind_settle.py"):
