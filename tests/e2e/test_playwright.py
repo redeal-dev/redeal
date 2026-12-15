@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -17,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..", "python")))
-from harness import Harness
+from harness import CSP, Harness
 from redeal import RedealClient, verify_certificate
 from redeal.jcs import jcs_bytes
 from test_e2e import LiveServer, pubkeys
@@ -561,4 +562,102 @@ def test_browser_create_auction_roundtrip_and_mechanisms(stack):
         t0.close()
         t1.close()
         browser.close()
+    assert not errors
+
+
+def test_browser_homepage_smoke(stack):
+    pw = pytest.importorskip("playwright.sync_api")
+    _backend, _client, harness = stack
+    errors = []
+    bad_responses = []
+
+    pubkey_path = os.path.abspath(
+        os.path.join(_HERE, "..", "..", "docs", "redeal.dev.pubkey")
+    )
+    with open(pubkey_path, encoding="utf-8") as fh:
+        raw_pk = fh.read().strip()
+    assert raw_pk.startswith("mldsa65:")
+    want_fp = "sha256:" + hashlib.sha256(bytes.fromhex(raw_pk[8:])).hexdigest()
+
+    with pw.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        _attach_err_listeners(page, errors)
+        page.on(
+            "response",
+            lambda r: bad_responses.append((r.status, r.url))
+            if r.status >= 400 and not r.url.endswith("/favicon.ico")
+            else None,
+        )
+
+        resp = page.goto(f"{harness.base}/")
+        assert resp is not None and resp.status == 200
+        assert resp.header_value("content-security-policy") == CSP
+        meta_csp = page.locator(
+            'meta[http-equiv="Content-Security-Policy"]'
+        ).get_attribute("content")
+        assert meta_csp == CSP.replace("frame-ancestors 'none'; ", "")
+
+        banned = (
+            "script, style, [style], img, iframe, object, embed, "
+            'a[rel*="prefetch"], a[rel*="prerender"], '
+            'link[rel*="prefetch"], link[rel*="prerender"]'
+        )
+        assert page.locator(banned).count() == 0
+
+        for asset in ("/style.css", "/skill.md", "/openapi.json"):
+            assert page.request.get(f"{harness.base}{asset}").status == 200
+
+        assert page.locator("body > header").count() == 1
+        assert page.locator("body > main").count() == 1
+        assert page.locator("body > footer").count() == 1
+        assert page.locator("main header, main footer").count() == 0
+
+        cert_links = page.locator('a[href^="/c/c_"]')
+        assert cert_links.count() >= 2
+        cert_ids = set()
+        for i in range(cert_links.count()):
+            link = cert_links.nth(i)
+            href = link.get_attribute("href")
+            assert re.fullmatch(r"/c/c_[0-9a-f]{64}", href or "")
+            assert link.get_attribute("rel") == "nofollow"
+            cid = href[3:]
+            cert_ids.add(cid)
+            label = link.inner_text().strip()
+            if label.startswith("/c/c_"):
+                prefix = label.removeprefix("/c/").rstrip("\u2026")
+                assert cid.startswith(prefix)
+        assert len(cert_ids) == 1
+        demo_cid = next(iter(cert_ids))
+
+        cli_text = "\n".join(page.locator("pre code").all_inner_texts())
+        m = re.search(r"uvx redeal cert (c_[0-9a-f]{64})", cli_text)
+        assert m is not None and m.group(1) == demo_cid
+
+        fps = re.findall(r"sha256:[0-9a-f]{64}", page.inner_text("body"))
+        assert len(fps) >= 4
+        assert all(fp == want_fp for fp in fps)
+
+        pres = page.locator("pre")
+        assert pres.count() >= 2
+        for i in range(pres.count()):
+            assert pres.nth(i).get_attribute("tabindex") == "0"
+
+        page.set_viewport_size({"width": 320, "height": 800})
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+        )
+
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.locator(".cta").click()
+        page.wait_for_selector("#create-form")
+        assert page.url.endswith("/d/")
+
+        page.goto(f"{harness.base}/")
+        page.locator('nav a[href="/c/"]').click()
+        page.wait_for_selector("#offline-panel")
+        assert page.url.endswith("/c/")
+
+        browser.close()
+    assert not bad_responses
     assert not errors

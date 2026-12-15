@@ -378,3 +378,28 @@ def test_cli_live_flow(live, tmp_path):
         ["verify", str(cert_path), "--pubkey",
          status["current_pubkey"], "--replay", str(replay_path)], srv.base, state)
     assert verified.returncode == 0, verified.stderr + verified.stdout
+
+    # Promoted CLI pipeline: `redeal cert <cert_id> --json` + `--pubkey-file` (pinned & status.json).
+    cert_id = json.loads(cert_path.read_text())["cert_id"]
+    cert_by_id = cli_run(["cert", cert_id, "--json"], srv.base, state)
+    assert cert_by_id.returncode == 0, cert_by_id.stderr
+    cert_by_id_path = tmp_path / "cert-by-id.json"
+    cert_by_id_path.write_text(cert_by_id.stdout)
+
+    pinned_path = tmp_path / "redeal.dev.pubkey"
+    pinned_path.write_text(status["current_pubkey"] + "\n")
+    verified_pinned = cli_run(
+        ["verify", str(cert_by_id_path), "--pubkey-file", str(pinned_path)],
+        srv.base, state)
+    assert verified_pinned.returncode == 0, verified_pinned.stderr + verified_pinned.stdout
+    assert "OK" in verified_pinned.stdout
+
+    status_out = cli_run(["status", "--json"], srv.base, state)
+    assert status_out.returncode == 0, status_out.stderr
+    status_path = tmp_path / "status.json"
+    status_path.write_text(status_out.stdout)
+    verified_status = cli_run(
+        ["verify", str(cert_by_id_path), "--pubkey-file", str(status_path)],
+        srv.base, state)
+    assert verified_status.returncode == 0, verified_status.stderr + verified_status.stdout
+    assert "OK" in verified_status.stdout
