@@ -1,6 +1,6 @@
 [package]
 name = "server"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/redeal-dev/redeal"
@@ -9,7 +9,7 @@ repository = "https://github.com/redeal-dev/redeal"
 engine = { path = "../engine" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
-rusqlite = { version = "0.32", features = ["bundled", "limits"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 aws-config = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
 aws-sdk-kms = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 getrandom = "0.3"

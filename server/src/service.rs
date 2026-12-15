@@ -2,10 +2,8 @@
 
 use crate::db::{ct_eq, sha256_hex, Db};
 use crate::longpoll::LongPollHub;
-use crate::outbox::{OutboxJob, OutboxWriter};
 use crate::ratelimit::RateLimiter;
 use crate::signer::{CertSigner, LegacyKey};
-use crate::webhook::{build_payload_json, parse_webhook_req};
 use engine::canon::{hex_encode, is_lower_hex_sha256, parse, CanonField, CanonValue};
 use engine::cert::{unsigned_cert, with_cert_id, with_signature};
 use engine::deal::{clamp_ts, tick_check, Deal, Party, State, TickAction};
@@ -174,21 +172,6 @@ pub enum AuthKind {
     Party(usize),
 }
 
-impl AuthKind {
-    pub fn subscriber_key(self) -> String {
-        match self {
-            AuthKind::Creator => "creator".to_string(),
-            AuthKind::Party(i) => format!("party:{i}"),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RateClass {
-    B,
-    Webhook,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SigningKind {
     Computed,
@@ -268,9 +251,7 @@ pub struct AppState {
     pub shards: Arc<[Arc<TokioMutex<()>>; 256]>,
     pub limiter: Arc<RateLimiter>,
     pub longpoll: Arc<LongPollHub>,
-    pub outbox: Option<OutboxWriter>,
     pub dev_mode: bool,
-    pub allow_loopback_webhooks: bool,
 }
 
 fn shard_for(shards: &[Arc<TokioMutex<()>>; 256], deal_id: &str) -> Arc<TokioMutex<()>> {
@@ -445,73 +426,8 @@ fn deal_response(deal: &Deal, auth: AuthKind, now: i64, ram_keys: &[usize]) -> C
     CanonValue::object(f)
 }
 
-async fn notify_transition_parts(
-    db: &Db,
-    longpoll: &LongPollHub,
-    outbox: Option<&OutboxWriter>,
-    deal: &Deal,
-    from_state: State,
-) {
-    if deal.state == from_state {
-        return;
-    }
-    longpoll.notify_deal(&deal.deal_id);
-    let Some(writer) = outbox else {
-        return;
-    };
-    let Ok(subs) = db.list_webhook_subs(&deal.deal_id).await else {
-        return;
-    };
-    if subs.is_empty() {
-        return;
-    }
-    let ts = now_s();
-    let to_str = deal.state.as_str();
-    let Ok(payload_json) = build_payload_json(deal, from_state.as_str(), ts) else {
-        return;
-    };
-    for sub in subs {
-        let parsed = parse(sub.events_json.as_bytes()).ok();
-        let matched = parsed
-            .as_ref()
-            .and_then(|v| v.as_array())
-            .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some(to_str)));
-        if !matched {
-            continue;
-        }
-        let Ok(rand) = rand_bytes32() else {
-            continue;
-        };
-        let delivery_id = format!("wh_{}", hex_encode(&rand[..16]));
-        let _ = writer.enqueue(OutboxJob {
-            delivery_id,
-            deal_id: deal.deal_id.clone(),
-            target_url: sub.target_url,
-            secret_hex: sub.secret_hex,
-            event: "deal.transition".to_string(),
-            payload_json: payload_json.clone(),
-            created_at: ts,
-        });
-    }
-    if deal.state.terminal() {
-        let _ = db.delete_deal_webhook_subs(&deal.deal_id).await;
-    }
-}
-
 impl AppState {
-    #[cfg(test)]
     pub fn new(db: Db, signer: Arc<CertSigner>, legacy: Vec<LegacyKey>, dev_mode: bool) -> Self {
-        Self::with_options(db, signer, legacy, dev_mode, None, false)
-    }
-
-    pub fn with_options(
-        db: Db,
-        signer: Arc<CertSigner>,
-        legacy: Vec<LegacyKey>,
-        dev_mode: bool,
-        outbox: Option<OutboxWriter>,
-        allow_loopback_webhooks: bool,
-    ) -> Self {
         AppState {
             db,
             signer,
@@ -520,21 +436,14 @@ impl AppState {
             shards: Arc::new(std::array::from_fn(|_| Arc::new(TokioMutex::new(())))),
             limiter: Arc::new(RateLimiter::new(now_s())),
             longpoll: LongPollHub::new(),
-            outbox,
             dev_mode,
-            allow_loopback_webhooks: cfg!(debug_assertions) && allow_loopback_webhooks,
         }
     }
 
-    async fn on_transition(&self, deal: &Deal, from_state: State) {
-        notify_transition_parts(
-            &self.db,
-            &self.longpoll,
-            self.outbox.as_ref(),
-            deal,
-            from_state,
-        )
-        .await;
+    fn on_transition(&self, deal: &Deal, from_state: State) {
+        if deal.state != from_state {
+            self.longpoll.notify_deal(&deal.deal_id);
+        }
     }
 
     fn ram_lock(&self) -> MutexGuard<'_, HashMap<String, ActiveDealRam>> {
@@ -600,13 +509,12 @@ impl AppState {
 
     /// Pre-auth for deal routes (spec 4.3 steps 1-3): strictly read-only
     /// 401-penalty check, load + authenticate (recording failures), then
-    /// charge the requested rate table on success. Runs before any body read.
-    pub async fn preauth_auth_class(
+    /// charge Table B on success. Runs before any body read.
+    pub async fn preauth_auth(
         &self,
         deal_id: &str,
         token: &str,
         client: &(String, String),
-        class: RateClass,
     ) -> Result<AuthKind, ApiError> {
         let now = now_s();
         if !self.limiter.penalty_allowed(now, client) {
@@ -625,11 +533,7 @@ impl AppState {
             self.limiter.penalty_record(now, client);
             return Err(ApiError::unauthorized());
         };
-        let ok = match class {
-            RateClass::B => self.limiter.charge_b(now, client),
-            RateClass::Webhook => self.limiter.charge_webhook(now, client),
-        };
-        if !ok {
+        if !self.limiter.charge_b(now, client) {
             return Err(ApiError::rate_limited(5));
         }
         Ok(kind)
@@ -653,11 +557,11 @@ impl AppState {
                 TickAction::BecameExpired | TickAction::ExpiredNoBlame => {
                     self.save_deal(deal).await?;
                     self.ram_remove(&deal.deal_id);
-                    self.on_transition(deal, prev).await;
+                    self.on_transition(deal, prev);
                 }
                 TickAction::BecameRevealing => {
                     self.save_deal(deal).await?;
-                    self.on_transition(deal, prev).await;
+                    self.on_transition(deal, prev);
                     if now > deal.reveal_deadline {
                         continue;
                     }
@@ -748,7 +652,6 @@ impl AppState {
         let ram = self.ram.clone();
         let shards = self.shards.clone();
         let longpoll = self.longpoll.clone();
-        let outbox = self.outbox.clone();
         tokio::spawn(async move {
             let sig_result = signer.sign(&payload_jcs).await;
             let sign_failed = sig_result.is_err();
@@ -782,9 +685,8 @@ impl AppState {
                     }
                 }
             }
-            if let Some(d) = transitioned {
-                notify_transition_parts(&db, &longpoll, outbox.as_ref(), &d, State::Revealing)
-                    .await;
+            if transitioned.is_some() {
+                longpoll.notify_deal(&deal_id);
             }
             let waiters = {
                 let mut map = ram.lock().unwrap_or_else(|e| e.into_inner());
@@ -1008,74 +910,6 @@ impl AppState {
         }
     }
 
-    pub async fn put_webhook(
-        &self,
-        deal_id: &str,
-        auth: AuthKind,
-        req: &CanonValue,
-    ) -> Result<CanonValue, ApiError> {
-        if self.outbox.is_none() {
-            return Err(ApiError::new(
-                503,
-                "WEBHOOKS_DISABLED",
-                "webhooks are not enabled on this server",
-            ));
-        }
-        let (url, maybe_secret, events) = parse_webhook_req(req, self.allow_loopback_webhooks)?;
-        let secret: Zeroizing<String> = match maybe_secret {
-            Some(s) => Zeroizing::new(s),
-            None => Zeroizing::new(hex_encode(&rand_bytes32()?)),
-        };
-        let shard = self.shard(deal_id);
-        let _guard = shard.lock().await;
-        let now = now_s();
-        let mut deal = self.load_deal(deal_id).await?;
-        self.tick_and_maybe_trigger(&mut deal, now).await?;
-        match deal.state {
-            State::Expired => return Err(ApiError::deal_expired()),
-            State::Void => return Err(ApiError::deal_void()),
-            State::Certified | State::Cancelled => return Err(ApiError::invalid_state()),
-            State::Open | State::Committing | State::Revealing => {}
-        }
-        let ev_arr: Vec<CanonValue> = events.iter().cloned().map(CanonValue::string).collect();
-        let ev_canon = CanonValue::Array(ev_arr.clone());
-        let events_json = String::from_utf8(ev_canon.to_jcs()).map_err(|_| ApiError::internal())?;
-        let subscriber = auth.subscriber_key();
-        self.db
-            .upsert_webhook_sub(deal_id, &subscriber, &url, &secret, &events_json, now)
-            .await
-            .map_err(|_| ApiError::internal())?;
-        let mut f: Vec<CanonField> = Vec::new();
-        cf(&mut f, "active", CanonValue::Bool(true));
-        cf_s(&mut f, "deal_id", deal_id);
-        cf(&mut f, "events", CanonValue::Array(ev_arr));
-        cf_s(&mut f, "secret", secret.as_str());
-        cf_s(&mut f, "subscriber", &subscriber);
-        cf_s(&mut f, "url", &url);
-        Ok(CanonValue::object(f))
-    }
-
-    pub async fn delete_webhook(
-        &self,
-        deal_id: &str,
-        auth: AuthKind,
-    ) -> Result<CanonValue, ApiError> {
-        let shard = self.shard(deal_id);
-        let _guard = shard.lock().await;
-        let _deal = self.load_deal(deal_id).await?;
-        let subscriber = auth.subscriber_key();
-        let deleted = self
-            .db
-            .delete_webhook_sub(deal_id, &subscriber)
-            .await
-            .map_err(|_| ApiError::internal())?;
-        let mut f: Vec<CanonField> = Vec::new();
-        cf_s(&mut f, "deal_id", deal_id);
-        cf(&mut f, "deleted", CanonValue::Bool(deleted));
-        cf_s(&mut f, "subscriber", &subscriber);
-        Ok(CanonValue::object(f))
-    }
-
     pub async fn cancel(&self, deal_id: &str, auth: AuthKind) -> Result<DealAckData, ApiError> {
         if auth != AuthKind::Creator {
             return Err(ApiError::forbidden());
@@ -1091,7 +925,7 @@ impl AppState {
                 deal.prunable_at = Some(now.saturating_add(604_800));
                 self.save_deal(&deal).await?;
                 self.ram_remove(deal_id);
-                self.on_transition(&deal, State::Open).await;
+                self.on_transition(&deal, State::Open);
                 Ok(ack_of(&deal))
             }
             State::Cancelled => Ok(ack_of(&deal)),
@@ -1178,7 +1012,7 @@ impl AppState {
             deal.commits_closed_at = Some(clamp_ts(now, Some(deal.created_at)));
         }
         self.save_deal(&deal).await?;
-        self.on_transition(&deal, prev_state).await;
+        self.on_transition(&deal, prev_state);
         Ok(ack_of(&deal))
     }
 
@@ -1364,7 +1198,7 @@ mod tests {
 
     async fn auth_of(state: &AppState, deal_id: &str, token: &str) -> AuthKind {
         state
-            .preauth_auth_class(deal_id, token, &dummy_client(), RateClass::B)
+            .preauth_auth(deal_id, token, &dummy_client())
             .await
             .expect("auth")
     }
@@ -1373,14 +1207,7 @@ mod tests {
         let remaining = Arc::new(AtomicU32::new(2));
         let signer = Arc::new(CertSigner::flaky(remaining));
         let db = Db::open(":memory:").expect("db");
-        Arc::new(AppState::with_options(
-            db,
-            signer,
-            Vec::new(),
-            false,
-            None,
-            false,
-        ))
+        Arc::new(AppState::new(db, signer, Vec::new(), false))
     }
 
     async fn settle_signing(state: &AppState, deal_id: &str) {

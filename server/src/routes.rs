@@ -1,12 +1,12 @@
 //! HTTP routes: raw-body handlers, engine-canon parsing (spec 4.3/7).
 
 use crate::ratelimit::ip_keys;
-use crate::service::{now_s, ApiError, AppState, AuthKind, RateClass};
+use crate::service::{now_s, ApiError, AppState, AuthKind};
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, FromRequestParts, Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::Router;
 use engine::canon::{is_lower_hex_sha256, parse};
 use engine::deal::State as DealState;
@@ -220,16 +220,6 @@ async fn pre_auth(
     conn: ConnInfo,
     deal_id: &str,
 ) -> Result<AuthKind, Response> {
-    pre_auth_class(state, headers, conn, deal_id, RateClass::B).await
-}
-
-async fn pre_auth_class(
-    state: &AppState,
-    headers: &HeaderMap,
-    conn: ConnInfo,
-    deal_id: &str,
-    class: RateClass,
-) -> Result<AuthKind, Response> {
     let ip = client_ip(headers, conn.0, state.dev_mode).map_err(|e| err_response(&e))?;
     let client = ip_keys(ip);
     let token = if valid_deal_id(deal_id) {
@@ -244,7 +234,7 @@ async fn pre_auth_class(
         return Err(err_response(&ApiError::unauthorized()));
     };
     state
-        .preauth_auth_class(deal_id, &token, &client, class)
+        .preauth_auth(deal_id, &token, &client)
         .await
         .map_err(|e| err_response(&e))
 }
@@ -477,50 +467,6 @@ async fn get_status(
     json_response(200, state.status().to_jcs())
 }
 
-async fn put_webhook(
-    State(state): State<Arc<AppState>>,
-    conn: ConnInfo,
-    headers: HeaderMap,
-    Path(deal_id): Path<String>,
-    body: Body,
-) -> Response {
-    let auth = match pre_auth_class(&state, &headers, conn, &deal_id, RateClass::Webhook).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    if !valid_content_type(&headers) {
-        return err_response(&ApiError::unsupported_media_type());
-    }
-    let mut bytes = Zeroizing::new(Vec::with_capacity(4096));
-    if let Err(e) = read_into(body, 4096, &mut bytes).await {
-        return err_response(&e);
-    }
-    let req = match parse(&bytes) {
-        Ok(v) => v,
-        Err(e) => return err_response(&ApiError::from(e)),
-    };
-    match state.put_webhook(&deal_id, auth, &req).await {
-        Ok(v) => json_response(200, v.to_jcs()),
-        Err(e) => err_response(&e),
-    }
-}
-
-async fn delete_webhook(
-    State(state): State<Arc<AppState>>,
-    conn: ConnInfo,
-    headers: HeaderMap,
-    Path(deal_id): Path<String>,
-) -> Response {
-    let auth = match pre_auth_class(&state, &headers, conn, &deal_id, RateClass::Webhook).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    match state.delete_webhook(&deal_id, auth).await {
-        Ok(v) => json_response(200, v.to_jcs()),
-        Err(e) => err_response(&e),
-    }
-}
-
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/v1/deals", post(create_deal))
@@ -528,10 +474,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/deals/{id}/cancel", post(cancel_deal))
         .route("/v1/deals/{id}/commit", post(commit_deal))
         .route("/v1/deals/{id}/reveal", post(reveal_deal))
-        .route(
-            "/v1/deals/{id}/webhook",
-            put(put_webhook).delete(delete_webhook),
-        )
         .route("/v1/certificates/{cert_id}", get(get_certificate))
         .route("/v1/status", get(get_status))
         .with_state(state)

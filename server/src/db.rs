@@ -1,11 +1,9 @@
-//! SQLite persistence: `deals` and `webhook_subs` tables (spec 2.2) via spawn_blocking.
+//! SQLite persistence: `deals` table (spec 2.2) via spawn_blocking.
 
 use engine::canon::{hex_encode, parse, CanonField, CanonValue};
 use engine::deal::{Deal, Party};
 use engine::mechanism::Mechanism;
-use engine::zeroize::Zeroizing;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use std::fmt;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 
@@ -34,34 +32,7 @@ CREATE TABLE IF NOT EXISTS deals (\
 CREATE UNIQUE INDEX IF NOT EXISTS idx_deals_cert_id ON deals(cert_id) WHERE cert_id IS NOT NULL;\
 CREATE INDEX IF NOT EXISTS idx_deals_commit_due ON deals(commit_deadline) WHERE state IN ('OPEN','COMMITTING');\
 CREATE INDEX IF NOT EXISTS idx_deals_reveal_due ON deals(reveal_deadline) WHERE state = 'REVEALING';\
-CREATE INDEX IF NOT EXISTS idx_deals_prunable ON deals(prunable_at) WHERE state IN ('CANCELLED','EXPIRED') AND prunable_at IS NOT NULL;\
-CREATE TABLE IF NOT EXISTS webhook_subs (\
-    deal_id TEXT NOT NULL,\
-    subscriber_key TEXT NOT NULL,\
-    target_url TEXT NOT NULL,\
-    secret_hex TEXT NOT NULL,\
-    events_json TEXT NOT NULL,\
-    created_at INTEGER NOT NULL,\
-    PRIMARY KEY (deal_id, subscriber_key)\
-);\
-CREATE INDEX IF NOT EXISTS idx_webhook_subs_deal ON webhook_subs(deal_id);";
-
-#[derive(Clone)]
-pub struct WebhookSub {
-    pub target_url: String,
-    pub secret_hex: Zeroizing<String>,
-    pub events_json: String,
-}
-
-impl fmt::Debug for WebhookSub {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WebhookSub")
-            .field("target_url", &"<redacted>")
-            .field("secret_hex", &"<redacted>")
-            .field("events_json", &self.events_json)
-            .finish()
-    }
-}
+CREATE INDEX IF NOT EXISTS idx_deals_prunable ON deals(prunable_at) WHERE state IN ('CANCELLED','EXPIRED') AND prunable_at IS NOT NULL;";
 
 const SELECT_BY_ID: &str = "SELECT deal_id, mechanism, params_json, terms_hash, external_ref, \
     state, created_at, commit_deadline, reveal_deadline, commits_closed_at, reveals_closed_at, \
@@ -372,13 +343,6 @@ impl Db {
     pub async fn delete_prunable(&self, now: i64) -> Result<(), String> {
         self.spawn_write(move |conn| {
             conn.execute(
-                "DELETE FROM webhook_subs WHERE deal_id IN \
-                 (SELECT deal_id FROM deals WHERE state IN ('CANCELLED','EXPIRED') \
-                  AND prunable_at IS NOT NULL AND prunable_at <= ?1)",
-                [now],
-            )
-            .map_err(|e| e.to_string())?;
-            conn.execute(
                 "DELETE FROM deals WHERE state IN ('CANCELLED','EXPIRED') \
                  AND prunable_at IS NOT NULL AND prunable_at <= ?1",
                 [now],
@@ -387,96 +351,6 @@ impl Db {
             Ok(())
         })
         .await
-    }
-
-    pub async fn upsert_webhook_sub(
-        &self,
-        deal_id: &str,
-        subscriber_key: &str,
-        target_url: &str,
-        secret_hex: &str,
-        events_json: &str,
-        created_at: i64,
-    ) -> Result<(), String> {
-        let did = deal_id.to_string();
-        let skey = subscriber_key.to_string();
-        let url = target_url.to_string();
-        let sec = secret_hex.to_string();
-        let ev = events_json.to_string();
-        self.spawn_write(move |conn| {
-            conn.execute(
-                "INSERT INTO webhook_subs (deal_id, subscriber_key, target_url, secret_hex, events_json, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-                 ON CONFLICT(deal_id, subscriber_key) DO UPDATE SET \
-                 target_url=excluded.target_url, secret_hex=excluded.secret_hex, \
-                 events_json=excluded.events_json, created_at=excluded.created_at",
-                params![did, skey, url, sec, ev, created_at],
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(())
-        })
-        .await
-    }
-
-    pub async fn delete_webhook_sub(
-        &self,
-        deal_id: &str,
-        subscriber_key: &str,
-    ) -> Result<bool, String> {
-        let did = deal_id.to_string();
-        let skey = subscriber_key.to_string();
-        self.spawn_write(move |conn| {
-            let n = conn
-                .execute(
-                    "DELETE FROM webhook_subs WHERE deal_id = ?1 AND subscriber_key = ?2",
-                    params![did, skey],
-                )
-                .map_err(|e| e.to_string())?;
-            Ok(n > 0)
-        })
-        .await
-    }
-
-    pub async fn delete_deal_webhook_subs(&self, deal_id: &str) -> Result<(), String> {
-        let did = deal_id.to_string();
-        self.spawn_write(move |conn| {
-            conn.execute("DELETE FROM webhook_subs WHERE deal_id = ?1", [did])
-                .map_err(|e| e.to_string())?;
-            Ok(())
-        })
-        .await
-    }
-
-    pub async fn list_webhook_subs(&self, deal_id: &str) -> Result<Vec<WebhookSub>, String> {
-        let _permit = self.sem.acquire().await.map_err(|e| e.to_string())?;
-        let db = self.clone();
-        let did = deal_id.to_string();
-        tokio::task::spawn_blocking(move || {
-            let res = {
-                let conn = db.lock_read();
-                let mut stmt = conn
-                    .prepare_cached(
-                        "SELECT target_url, secret_hex, events_json \
-                         FROM webhook_subs WHERE deal_id = ?1",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let rows = stmt
-                    .query_map([&did], |r| {
-                        Ok(WebhookSub {
-                            target_url: r.get(0)?,
-                            secret_hex: Zeroizing::new(r.get(1)?),
-                            events_json: r.get(2)?,
-                        })
-                    })
-                    .map_err(|e| e.to_string())?;
-                rows.collect::<Result<Vec<WebhookSub>, _>>()
-                    .map_err(|e| e.to_string())
-            };
-            sync_db_wal_perms(&db.wal_fix);
-            res
-        })
-        .await
-        .map_err(|e| e.to_string())?
     }
 
     pub async fn list_due_ids(&self, now: i64) -> Result<Vec<String>, String> {
@@ -639,15 +513,6 @@ mod tests {
                 assert_eq!(mode, 0o600, "wrong mode on {f}");
             }
         }
-
-        let sub = WebhookSub {
-            target_url: "https://hooks.example.com/secret?t=tok".to_string(),
-            secret_hex: Zeroizing::new("secret_deadbeef".to_string()),
-            events_json: "[\"CLOSED\"]".to_string(),
-        };
-        let dbg = format!("{sub:?}");
-        assert!(!dbg.contains("hooks.example.com"));
-        assert!(!dbg.contains("secret_deadbeef"));
 
         drop(db);
         for f in [&path_s, &wal, &shm] {
