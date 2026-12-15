@@ -409,7 +409,7 @@ def main(argv=None, client_factory=None):
     except SystemExit as e:
         return 1 if e.code else 0
     if getattr(args, "version", False):
-        return print("redeal 2.0.0") or 0
+        return print("redeal 2.0.1") or 0
     if not getattr(args, "command", None):
         return parser.print_help() or 1
     if args.command == "verify":
