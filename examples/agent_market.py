@@ -572,7 +572,13 @@ def resolve_pubkeys(
         )
         if not pinned.exists() and not pinned.is_symlink():
             raise ValueError(
-                "pinned docs/redeal.dev.pubkey not found; pass --pubkey-file <path>"
+                "pinned docs/redeal.dev.pubkey not found; download and verify it:\n"
+                "  curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/"
+                "main/docs/redeal.dev.pubkey -o redeal.dev.pubkey\n"
+                '  python3 -c \'import hashlib; pk=open("redeal.dev.pubkey").read().'
+                'strip(); assert "sha256:"+hashlib.sha256(bytes.fromhex(pk[8:])).'
+                f'hexdigest()=="{PROD_FINGERPRINT}"\'\n'
+                "Then pass --pubkey-file redeal.dev.pubkey"
             )
         lines = [
             ln.strip() for ln in read_pubkey_text(pinned).splitlines() if ln.strip()
@@ -1091,6 +1097,9 @@ def run(args: argparse.Namespace) -> int:
     ledger = {b: {"won": 0, "exec_cost": 0, "revenue": 0} for b in BUILDERS}
     buyer_awarded = 0
     buyer_paid = 0
+    awarded_count = 0
+    market_passed = 0
+    stock_passed = 0
     stock_bench_total = 0
     cert_links: list[str] = []
 
@@ -1132,6 +1141,7 @@ def run(args: argparse.Namespace) -> int:
         winner = res["winner"]
         price = res["price"]
         buyer_awarded += price
+        awarded_count += 1
         print(f"  cleared   winner: {cyan(winner)} · {fmt_cost_pair(price)}")
         print(
             f"            {res['qualifying_count']}/{res['bid_count']} "
@@ -1146,6 +1156,7 @@ def run(args: argparse.Namespace) -> int:
         passed = verify_task_answer(task, raw_out)
         payout = price if passed else 0
         buyer_paid += payout
+        market_passed += int(passed)
         ledger[winner]["won"] += 1
         ledger[winner]["exec_cost"] += exec_cost
         ledger[winner]["revenue"] += payout
@@ -1162,6 +1173,7 @@ def run(args: argparse.Namespace) -> int:
             )
             st_cost = compute_cost_micro_usd(st_in, st_out_tok, in_rate, out_rate)
             st_pass = verify_task_answer(task, st_out)
+            stock_passed += int(st_pass)
             stock_bench_total += st_cost
             tag = "MOCK BENCHMARK" if provider == "mock" else "stock benchmark"
             print(
@@ -1189,16 +1201,21 @@ def run(args: argparse.Namespace) -> int:
             f"{fmt_micro_usd(net, signed=True):>12}"
         )
 
+    print(
+        f"\nBuyer paid {fmt_cost_pair(buyer_paid)} "
+        f"(awarded {fmt_micro_usd(buyer_awarded)})"
+    )
     if args.compare_stock and stock_bench_total > 0:
-        pct = ((stock_bench_total - buyer_paid) * 100) // stock_bench_total
+        if buyer_paid <= stock_bench_total:
+            pct = ((stock_bench_total - buyer_paid) * 100) // stock_bench_total
+            cmp_msg = f"{pct}% saved vs stock"
+        else:
+            over = fmt_micro_usd(buyer_paid - stock_bench_total)
+            cmp_msg = f"+{over} vs stock"
         print(
-            f"\nBuyer paid {fmt_cost_pair(buyer_paid)} vs stock "
-            f"{fmt_micro_usd(stock_bench_total)} ({pct}% saved)"
-        )
-    else:
-        print(
-            f"\nBuyer paid {fmt_cost_pair(buyer_paid)} "
-            f"(awarded {fmt_micro_usd(buyer_awarded)})"
+            f"  stock baseline: {fmt_micro_usd(stock_bench_total)} "
+            f"({cmp_msg}; passed {market_passed}/{awarded_count} vs "
+            f"{stock_passed}/{awarded_count})"
         )
     fps = ", ".join(pubkey_fingerprint(pk) for pk in pubkeys)
     print(f"pubkey_fingerprint: {fps}")

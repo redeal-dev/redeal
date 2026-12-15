@@ -609,7 +609,7 @@ def test_agent_market_mock_flow(live, tmp_path):
         "ML-DSA-65 OK (offline)",
         dev_fp,
         "/v1/certificates/c_",
-        "% saved)",
+        "% saved vs stock",
     ):
         assert needle in proc.stdout
     assert proc.stdout.count("ML-DSA-65 OK (offline)") == 3
@@ -669,9 +669,10 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
                     "approved_exception_items": [],
                     "rejected_items": [],
                 })
+            in_tok = 350 if len(user_text) < 4000 else 3500
             payload = json.dumps({
                 "choices": [{"message": {"content": f"```json\n{ans}\n```"}}],
-                "usage": {"prompt_tokens": 350, "completion_tokens": 55},
+                "usage": {"prompt_tokens": in_tok, "completion_tokens": 55},
             }).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -705,8 +706,12 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
     assert "[MOCK LLM]" not in proc.stdout
     assert "[stock benchmark]" in proc.stdout
     assert "executed  PASS" in proc.stdout and "executed  FAIL" in proc.stdout
-    assert "Buyer paid $0.000310 (310 MICRO_USD)" in proc.stdout
+    assert "Buyer paid $0.000310 (310 MICRO_USD) (awarded $0.000483)" in proc.stdout
+    assert "stock baseline: $0.001674 (81% saved vs stock; passed 2/3 vs 2/3)" in proc.stdout
     assert "-$0.000022" in proc.stdout and "+$0.000074" in proc.stdout
+    for line in proc.stdout.splitlines():
+        if not line.startswith("cert: "):
+            assert len(line) <= 92, f"line > 92 chars ({len(line)}): {line!r}"
     formatted_forbidden = []
     for bid in losing_bids:
         formatted_forbidden.extend([
@@ -719,6 +724,9 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
     for bid in losing_bids:
         assert re.search(rf"\b{bid}\b", scrubbed) is None, f"leaked bid {bid}"
 
+    task1_bids = [
+        am.compute_local_bid(b, am.TASKS[0], in_rate, out_rate) for b in am.BUILDERS
+    ]
     monkeypatch.setattr(am, "TASKS", (am.TASKS[0],))
     monkeypatch.setattr(am, "compute_task_bound", lambda *a, **k: 1)
     capsys.readouterr()
@@ -726,7 +734,12 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
     out_no_award = capsys.readouterr().out
     assert rc == 0
     assert "no_award" in out_no_award
-    assert "Buyer paid $0.000000 (0 MICRO_USD)" in out_no_award
+    assert "Buyer paid $0.000000 (0 MICRO_USD) (awarded $0.000000)" in out_no_award
+    scrubbed_no_award = re.sub(r"(?:d_|c_|sha256:)[0-9a-f]{64}", "<ID>", out_no_award)
+    for bid in task1_bids:
+        assert re.search(rf"\b{bid}\b", scrubbed_no_award) is None, (
+            f"leaked bid {bid} in no_award"
+        )
 
 
 def test_agent_market_anthropic_flow(live, tmp_path):
