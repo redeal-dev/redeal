@@ -1,5 +1,7 @@
 # Redeal
 
+[![CI](https://github.com/redeal-dev/redeal/actions/workflows/ci.yml/badge.svg)](https://github.com/redeal-dev/redeal/actions/workflows/ci.yml)
+
 Sealed offers, deterministic outcomes, and post-quantum signed certificates for agent and human deals.
 
 Two or more parties commit SHA-256 hashes of JCS-canonicalized inputs (`sha256(JCS(input) || salt)`), reveal after the commit deadline closes, and receive an identical certificate signed with ML-DSA-65 (`FIPS 204`). Private bids, bounds, and salts (`auction.v1`, `settle.v1`) live only in zeroized RAM until outcome computation or expiry and never touch SQLite; `flip.v1` nonces and salts are intentionally published inside the certificate (`cert_json`) for self-verifying randomness, and every certificate is independently re-runnable and offline-verifiable.

@@ -1,0 +1,335 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      whl_name: ${{ steps.meta.outputs.whl_name }}
+      whl_sha256: ${{ steps.dist.outputs.whl_sha256 }}
+      sdist_name: ${{ steps.meta.outputs.sdist_name }}
+      sdist_sha256: ${{ steps.dist.outputs.sdist_sha256 }}
+    steps:
+      - name: Checkout tagged commit with full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag points to an ancestor of origin/main
+        run: |
+          git rev-parse --verify refs/remotes/origin/main >/dev/null
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Verify tag and TOML version parity
+        id: meta
+        run: |
+          python - <<'PY'
+          import os, re, tomllib
+
+          ref_type = os.environ["GITHUB_REF_TYPE"]
+          ref_name = os.environ["GITHUB_REF_NAME"]
+          assert ref_type == "tag", f"expected tag ref, got {ref_type!r}"
+          assert ref_name.startswith("v"), f"tag must start with 'v': {ref_name!r}"
+          ver = ref_name[1:]
+          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?", ver), (
+              f"invalid PEP 440 tag version: {ver!r}"
+          )
+
+          with open("python/pyproject.toml", "rb") as fh:
+              py_ver = tomllib.load(fh)["project"]["version"]
+          assert py_ver == ver, f"pyproject.toml {py_ver!r} != tag {ver!r}"
+
+          if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", ver):
+              for crate in ("engine/Cargo.toml", "server/Cargo.toml"):
+                  with open(crate, "rb") as fh:
+                      c_ver = tomllib.load(fh)["package"]["version"]
+                  assert c_ver == ver, f"{crate} {c_ver!r} != tag {ver!r}"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={ver}\n")
+              out.write(f"whl_name=redeal-{ver}-py3-none-any.whl\n")
+              out.write(f"sdist_name=redeal-{ver}.tar.gz\n")
+          PY
+
+      - name: Build distributions from clean python tree
+        run: |
+          rm -rf dist python/build python/redeal.egg-info /tmp/build-venv
+          python -m venv /tmp/build-venv
+          /tmp/build-venv/bin/python -m pip install --upgrade pip
+          /tmp/build-venv/bin/python -m pip install "build==1.6.1" "setuptools==84.2.1"
+          /tmp/build-venv/bin/python -m build --no-isolation python --outdir dist
+
+      - name: Normalize sdist, audit archives, and freeze SHA-256 digests
+        id: dist
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+          WHL_NAME: ${{ steps.meta.outputs.whl_name }}
+          SDIST_NAME: ${{ steps.meta.outputs.sdist_name }}
+        run: |
+          python - <<'PY'
+          import gzip, hashlib, io, os, tarfile, zipfile
+
+          ver = os.environ["VER"]
+          whl_name = os.environ["WHL_NAME"]
+          sdist_name = os.environ["SDIST_NAME"]
+          assert sorted(os.listdir("dist")) == sorted([whl_name, sdist_name]), (
+              f"unexpected dist files: {os.listdir('dist')}"
+          )
+
+          banned_parts = {
+              "AGENTS.md", ".local", ".DS_Store", "__pycache__",
+              ".pytest_cache", ".ruff_cache", ".git",
+          }
+          banned_suffixes = (".pyc", ".pyo")
+
+          def check_safe_rel(raw_name, *, ban_tests=False):
+              assert raw_name and not raw_name.startswith("/") and "\\" not in raw_name, (
+                  f"unsafe path: {raw_name!r}"
+              )
+              parts = [p for p in raw_name.rstrip("/").split("/") if p]
+              assert parts and ".." not in parts and "." not in parts, (
+                  f"invalid path components: {raw_name!r}"
+              )
+              bad = banned_parts | ({"tests"} if ban_tests else set())
+              assert not any(p in bad for p in parts), f"banned path {raw_name!r}"
+              assert not raw_name.endswith(banned_suffixes), f"banned ext {raw_name!r}"
+              return parts
+
+          sdist_path = os.path.join("dist", sdist_name)
+          with tarfile.open(sdist_path, "r:gz") as src:
+              items = []
+              for m in src.getmembers():
+                  check_safe_rel(m.name)
+                  assert m.isfile() or m.isdir(), f"unsupported tar member: {m.name!r}"
+                  data = None if m.isdir() else src.extractfile(m).read()
+                  items.append((m, data))
+
+          buf = io.BytesIO()
+          with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
+              with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as dst:
+                  for m, data in items:
+                      m.uid = m.gid = 0
+                      m.uname = m.gname = "root"
+                      m.pax_headers = {}
+                      dst.addfile(m, None if data is None else io.BytesIO(data))
+          tmp_sdist = sdist_path + ".tmp"
+          with open(tmp_sdist, "wb") as fh:
+              fh.write(buf.getvalue())
+          os.replace(tmp_sdist, sdist_path)
+
+          with tarfile.open(sdist_path, "r:gz") as check_tf:
+              for m in check_tf.getmembers():
+                  check_safe_rel(m.name)
+                  assert m.isfile() or m.isdir(), f"bad normalized member: {m.name!r}"
+                  assert (m.uid, m.gid, m.uname, m.gname) == (0, 0, "root", "root"), (
+                      f"unnormalized ownership on {m.name!r}"
+                  )
+                  bad_pax = [
+                      k for k in m.pax_headers
+                      if k in {"uid", "gid", "uname", "gname", "atime", "ctime"}
+                      or "xattr" in k.lower()
+                  ]
+                  assert not bad_pax, f"residual pax_headers on {m.name!r}: {bad_pax}"
+
+          whl_path = os.path.join("dist", whl_name)
+          allowed_top = {"redeal", f"redeal-{ver}.dist-info"}
+          with zipfile.ZipFile(whl_path, "r") as zf:
+              for info in zf.infolist():
+                  parts = check_safe_rel(info.filename, ban_tests=True)
+                  assert parts[0] in allowed_top, f"unexpected wheel entry: {info.filename!r}"
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          whl_sha = sha256_file(whl_path)
+          sdist_sha = sha256_file(sdist_path)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"whl_sha256={whl_sha}\n")
+              out.write(f"sdist_sha256={sdist_sha}\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summ:
+              summ.write("### Built PyPI Artifacts\n\n")
+              summ.write(f"| File | SHA-256 |\n|---|---|\n")
+              summ.write(f"| `{whl_name}` | `{whl_sha}` |\n")
+              summ.write(f"| `{sdist_name}` | `{sdist_sha}` |\n")
+          PY
+
+      - name: Setup Rust stable
+        id: rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustc --version
+          cargo --version
+          echo "hash=$(rustc -vV | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-reg-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-reg-${{ runner.os }}-
+
+      - name: Cache Cargo target directory
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target
+          key: cargo-target-${{ runner.os }}-${{ steps.rust.outputs.hash }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Run twine check, CI gates, and unit tests
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          rm -rf /tmp/test-venv
+          python -m venv /tmp/test-venv
+          /tmp/test-venv/bin/python -m pip install --upgrade pip
+          /tmp/test-venv/bin/python -m pip install -e ./python "pytest==9.2.0" "ruff==0.17.7" "twine==7.0.0"
+          /tmp/test-venv/bin/twine check --strict dist/*
+          cargo metadata --locked --format-version 1 >/dev/null
+          PATH="/tmp/test-venv/bin:$PATH" bash scripts/ci-check.sh
+          git diff --exit-code Cargo.lock
+          /tmp/test-venv/bin/python -m pytest python/tests -q
+          got_ver="$(/tmp/test-venv/bin/redeal --version)"
+          [ "$got_ver" = "redeal $VER" ] || { echo "unexpected cli version: $got_ver"; exit 1; }
+
+      - name: Smoke test installed wheel and sdist offline
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+          WHL_NAME: ${{ steps.meta.outputs.whl_name }}
+          SDIST_NAME: ${{ steps.meta.outputs.sdist_name }}
+        run: |
+          for kind in whl sdist; do
+            if [ "$kind" = "whl" ]; then
+              art="$GITHUB_WORKSPACE/dist/$WHL_NAME"
+            else
+              art="$GITHUB_WORKSPACE/dist/$SDIST_NAME"
+            fi
+            venv="/tmp/smoke-$kind"
+            rm -rf "$venv"
+            python -m venv "$venv"
+            "$venv/bin/python" -m pip install --upgrade pip
+            "$venv/bin/python" -m pip install "$art"
+            (
+              cd /tmp
+              got_ver="$("$venv/bin/redeal" --version)"
+              [ "$got_ver" = "redeal $VER" ] || { echo "unexpected $kind version: $got_ver"; exit 1; }
+              "$venv/bin/python" - <<'PY'
+          import pathlib, redeal
+          p = pathlib.Path(redeal.__file__).resolve()
+          assert "site-packages" in p.parts, f"unexpected import path: {p}"
+          PY
+              out="$("$venv/bin/redeal" verify "$GITHUB_WORKSPACE/vectors/kms-smoke.json" --pubkey-file "$GITHUB_WORKSPACE/docs/redeal.dev.pubkey")"
+              [ "$out" = "OK" ] || { echo "unexpected $kind verify output: $out"; exit 1; }
+            )
+          done
+
+      - name: Re-verify dist SHA-256 digests before upload
+        env:
+          WHL_NAME: ${{ steps.meta.outputs.whl_name }}
+          WHL_SHA256: ${{ steps.dist.outputs.whl_sha256 }}
+          SDIST_NAME: ${{ steps.meta.outputs.sdist_name }}
+          SDIST_SHA256: ${{ steps.dist.outputs.sdist_sha256 }}
+        run: |
+          python - <<'PY'
+          import hashlib, os
+
+          expected = {
+              os.environ["WHL_NAME"]: os.environ["WHL_SHA256"],
+              os.environ["SDIST_NAME"]: os.environ["SDIST_SHA256"],
+          }
+          assert sorted(os.listdir("dist")) == sorted(expected), (
+              f"dist modified: {os.listdir('dist')}"
+          )
+          for name, want in expected.items():
+              h = hashlib.sha256()
+              with open(os.path.join("dist", name), "rb") as fh:
+                  for chunk in iter(lambda: fh.read(65536), b""):
+                      h.update(chunk)
+              assert h.hexdigest() == want, f"SHA-256 drift on {name}"
+          PY
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pypi-dist
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: false
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/redeal
+    permissions:
+      id-token: write
+    steps:
+      - name: Download verified distributions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pypi-dist
+          path: dist/
+
+      - name: Verify cross-job artifact names and SHA-256 digests
+        env:
+          WHL_NAME: ${{ needs.build.outputs.whl_name }}
+          WHL_SHA256: ${{ needs.build.outputs.whl_sha256 }}
+          SDIST_NAME: ${{ needs.build.outputs.sdist_name }}
+          SDIST_SHA256: ${{ needs.build.outputs.sdist_sha256 }}
+        run: |
+          python - <<'PY'
+          import hashlib, os
+
+          expected = {
+              os.environ["WHL_NAME"]: os.environ["WHL_SHA256"],
+              os.environ["SDIST_NAME"]: os.environ["SDIST_SHA256"],
+          }
+          assert sorted(os.listdir("dist")) == sorted(expected), (
+              f"unexpected artifact files: {os.listdir('dist')}"
+          )
+          for name, want in expected.items():
+              h = hashlib.sha256()
+              with open(os.path.join("dist", name), "rb") as fh:
+                  for chunk in iter(lambda: fh.read(65536), b""):
+                      h.update(chunk)
+              assert h.hexdigest() == want, f"SHA-256 mismatch on {name}"
+          PY
+
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          attestations: true
