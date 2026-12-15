@@ -8,6 +8,8 @@ import ast
 import errno
 import glob
 import hashlib
+import http.server
+import importlib.util
 import json
 import os
 import re
@@ -15,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -411,7 +414,14 @@ def test_cli_live_flow(live, tmp_path):
 
 def _run_example(script, args, extra_env=None):
     env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, "python"))
-    env.pop("REDEAL_URL", None)
+    for var in (
+        "REDEAL_URL",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "LLM_API_KEY",
+        "NO_COLOR",
+    ):
+        env.pop(var, None)
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
@@ -543,7 +553,7 @@ def test_examples_live_flow(live, tmp_path):
     assert p12.returncode != 0 and os.strerror(errno.ELOOP) in p12.stderr
 
     # AST import check: examples use stdlib + top-level public `redeal` only.
-    for name in ("rfq_auction.py", "blind_settle.py"):
+    for name in ("rfq_auction.py", "blind_settle.py", "agent_market.py"):
         with open(os.path.join(ROOT, "examples", name), encoding="utf-8") as fh:
             src = fh.read()
         tree = ast.parse(src)
@@ -557,3 +567,442 @@ def test_examples_live_flow(live, tmp_path):
                     assert all(not a.name.startswith("_") for a in node.names)
                 else:
                     assert node.module.split(".")[0] in sys.stdlib_module_names
+
+
+def _load_agent_market():
+    spec = importlib.util.spec_from_file_location(
+        "agent_market_mod", os.path.join(ROOT, "examples", "agent_market.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_agent_market_mock_flow(live, tmp_path):
+    srv, client = live
+    dev_pk = client.status()["current_pubkey"]
+    dev_fp = "sha256:" + hashlib.sha256(bytes.fromhex(dev_pk[8:])).hexdigest()
+    raw_pk_path = tmp_path / "dev.pubkey"
+    raw_pk_path.write_text(dev_pk + "\n")
+
+    am = _load_agent_market()
+    in_rate, out_rate = am.MODEL_RATES["gpt-4o-mini"]
+    losing_bids = []
+    for task in am.TASKS:
+        winner = "builder_extract" if task.domain == "extract" else "builder_audit"
+        for b in am.BUILDERS:
+            if b != winner:
+                losing_bids.append(am.compute_local_bid(b, task, in_rate, out_rate))
+
+    proc = _run_example(
+        "agent_market.py",
+        ["--base-url", srv.base, "--pubkey-file", str(raw_pk_path), "--compare-stock"],
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    for needle in (
+        "[MOCK LLM]",
+        "[MOCK BENCHMARK]",
+        "builder_extract",
+        "builder_audit",
+        "2/3 qualifying",
+        "ML-DSA-65 OK (offline)",
+        dev_fp,
+        "/v1/certificates/c_",
+        "% saved)",
+    ):
+        assert needle in proc.stdout
+    assert proc.stdout.count("ML-DSA-65 OK (offline)") == 3
+
+    for line in proc.stdout.splitlines():
+        if not line.startswith("cert: "):
+            assert len(line) <= 92, f"line > 92 chars ({len(line)}): {line!r}"
+
+    formatted_forbidden = []
+    for bid in losing_bids:
+        formatted_forbidden.extend([
+            f"${bid / 1_000_000:.6f}",
+            f"{bid:,} MICRO_USD",
+            f"{bid} MICRO_USD",
+        ])
+    _assert_no_example_leaks(proc, formatted_forbidden)
+    combined = proc.stdout + "\n" + proc.stderr
+    scrubbed = re.sub(r"(?:d_|c_|sha256:)[0-9a-f]{64}", "<ID>", combined)
+    for bid in losing_bids:
+        assert re.search(rf"\b{bid}\b", scrubbed) is None, f"leaked bid {bid}"
+
+
+def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
+    srv, client = live
+    dev_pk = client.status()["current_pubkey"]
+    raw_pk_path = tmp_path / "dev.pubkey"
+    raw_pk_path.write_text(dev_pk + "\n")
+    am = _load_agent_market()
+
+    in_rate, out_rate = am.MODEL_RATES["gpt-4o-mini"]
+    losing_bids = []
+    for task in am.TASKS:
+        winner = "builder_extract" if task.domain == "extract" else "builder_audit"
+        for b in am.BUILDERS:
+            if b != winner:
+                losing_bids.append(am.compute_local_bid(b, task, in_rate, out_rate))
+
+    seen_auth = []
+
+    class MockOpenAIHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            seen_auth.append(self.headers.get("Authorization"))
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            user_text = body["messages"][-1]["content"]
+            if "Task: Incident log triage" in user_text:
+                ans = json.dumps(am.TASKS[0].expected)
+            elif "Task: Config security audit" in user_text:
+                ans = json.dumps(am.TASKS[1].expected)
+            else:
+                ans = json.dumps({
+                    "approved_total_cents": 999999,
+                    "disputed_deduction_cents": 0,
+                    "approved_exception_items": [],
+                    "rejected_items": [],
+                })
+            payload = json.dumps({
+                "choices": [{"message": {"content": f"```json\n{ans}\n```"}}],
+                "usage": {"prompt_tokens": 350, "completion_tokens": 55},
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockOpenAIHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        llm_url = f"http://127.0.0.1:{httpd.server_address[1]}/v1"
+        proc = _run_example(
+            "agent_market.py",
+            [
+                "--provider", "openai-compat",
+                "--llm-base-url", llm_url,
+                "--base-url", srv.base,
+                "--pubkey-file", str(raw_pk_path),
+                "--compare-stock",
+            ],
+            extra_env={"OPENAI_API_KEY": "sk-should-not-leak"},
+        )
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert len(seen_auth) == 6 and all(h is None for h in seen_auth)
+    assert "sk-should-not-leak" not in proc.stdout + proc.stderr
+    assert "[MOCK LLM]" not in proc.stdout
+    assert "[stock benchmark]" in proc.stdout
+    assert "executed  PASS" in proc.stdout and "executed  FAIL" in proc.stdout
+    assert "Buyer paid $0.000310 (310 MICRO_USD)" in proc.stdout
+    assert "-$0.000022" in proc.stdout and "+$0.000074" in proc.stdout
+    formatted_forbidden = []
+    for bid in losing_bids:
+        formatted_forbidden.extend([
+            f"${bid / 1_000_000:.6f}",
+            f"{bid:,} MICRO_USD",
+            f"{bid} MICRO_USD",
+        ])
+    _assert_no_example_leaks(proc, formatted_forbidden)
+    scrubbed = re.sub(r"(?:d_|c_|sha256:)[0-9a-f]{64}", "<ID>", proc.stdout)
+    for bid in losing_bids:
+        assert re.search(rf"\b{bid}\b", scrubbed) is None, f"leaked bid {bid}"
+
+    monkeypatch.setattr(am, "TASKS", (am.TASKS[0],))
+    monkeypatch.setattr(am, "compute_task_bound", lambda *a, **k: 1)
+    capsys.readouterr()
+    rc = am.main(["--base-url", srv.base, "--pubkey-file", str(raw_pk_path)])
+    out_no_award = capsys.readouterr().out
+    assert rc == 0
+    assert "no_award" in out_no_award
+    assert "Buyer paid $0.000000 (0 MICRO_USD)" in out_no_award
+
+
+def test_agent_market_anthropic_flow(live, tmp_path):
+    srv, client = live
+    dev_pk = client.status()["current_pubkey"]
+    raw_pk_path = tmp_path / "dev.pubkey"
+    raw_pk_path.write_text(dev_pk + "\n")
+    am = _load_agent_market()
+
+    in_rate, out_rate = am.MODEL_RATES["claude-haiku-4-5"]
+    losing_bids = []
+    for task in am.TASKS:
+        winner = "builder_extract" if task.domain == "extract" else "builder_audit"
+        for b in am.BUILDERS:
+            if b != winner:
+                losing_bids.append(am.compute_local_bid(b, task, in_rate, out_rate))
+
+    seen_reqs = []
+
+    class MockAnthropicHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            seen_reqs.append((
+                self.path,
+                self.headers.get("x-api-key"),
+                self.headers.get("anthropic-version"),
+                body.get("system"),
+                body.get("model"),
+            ))
+            user_text = body["messages"][0]["content"]
+            for task in am.TASKS:
+                if f"Task: {task.title}" in user_text:
+                    ans = json.dumps(task.expected)
+                    break
+            else:
+                ans = "{}"
+            payload = json.dumps({
+                "content": [{"type": "text", "text": ans}],
+                "usage": {"input_tokens": 350, "output_tokens": 55},
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockAnthropicHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        llm_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+        proc = _run_example(
+            "agent_market.py",
+            [
+                "--provider", "anthropic",
+                "--llm-base-url", llm_url,
+                "--base-url", srv.base,
+                "--pubkey-file", str(raw_pk_path),
+                "--compare-stock",
+            ],
+            extra_env={"ANTHROPIC_API_KEY": "sk-ant-should-not-leak"},
+        )
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert len(seen_reqs) == 6
+    assert all(p == "/v1/messages" for p, _, _, _, _ in seen_reqs)
+    assert all(k is None for _, k, _, _, _ in seen_reqs)
+    assert all(v == "2023-06-01" for _, _, v, _, _ in seen_reqs)
+    assert all(isinstance(s, str) and s for _, _, _, s, _ in seen_reqs)
+    assert all(m == "claude-haiku-4-5" for _, _, _, _, m in seen_reqs)
+    assert "sk-ant-should-not-leak" not in proc.stdout + proc.stderr
+    assert proc.stdout.count("executed  PASS") == 3
+    assert proc.stdout.count("stock     PASS") == 3
+    assert "[stock benchmark]" in proc.stdout
+    formatted_forbidden = []
+    for bid in losing_bids:
+        formatted_forbidden.extend([
+            f"${bid / 1_000_000:.6f}",
+            f"{bid:,} MICRO_USD",
+            f"{bid} MICRO_USD",
+        ])
+    _assert_no_example_leaks(proc, formatted_forbidden)
+    scrubbed = re.sub(r"(?:d_|c_|sha256:)[0-9a-f]{64}", "<ID>", proc.stdout)
+    for bid in losing_bids:
+        assert re.search(rf"\b{bid}\b", scrubbed) is None, f"leaked bid {bid}"
+
+
+def test_agent_market_offline_and_http_hardening(tmp_path, monkeypatch, capsys):
+    prod_pk_path = os.path.join(ROOT, "docs", "redeal.dev.pubkey")
+    dummy_pk = tmp_path / "dummy.pubkey"
+    with open(prod_pk_path, encoding="utf-8") as fh:
+        dummy_pk.write_text(fh.read(), encoding="utf-8")
+    link_pk = tmp_path / "link.pubkey"
+    link_pk.symlink_to(dummy_pk)
+
+    bad_cases = [
+        (["--base-url", "https://redeal.dev/v1/"], None, "/v1"),
+        (["--base-url", "http://redeal.dev", "--pubkey-file", prod_pk_path], None,
+         "plaintext http://"),
+        (["--base-url", "http://127.0.0.1:1"], None, "--pubkey-file"),
+        (["--base-url", "http://127.0.0.1:1", "--pubkey-file", str(dummy_pk),
+          "--dev-fetch-pubkey"], None, "cannot combine"),
+        (["--base-url", "http://127.0.0.1:1", "--pubkey-file", str(link_pk)],
+         None, os.strerror(errno.ELOOP)),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--timeout", "0"], None, "--timeout"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--provider", "mock", "--llm-base-url", "http://127.0.0.1:1/v1"],
+         None, "--llm-base-url"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--provider", "openai-compat", "--model", "custom-x"],
+         {"LLM_API_KEY": "sk-test"}, "unknown model"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--provider", "openai-compat", "--model", "custom-x",
+          "--input-usd-per-1m", "1.0"],
+         {"LLM_API_KEY": "sk-test"}, "unknown model"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--input-usd-per-1m", "1e-10000000"], None, "between 0.01 and 1000000"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--input-usd-per-1m", "0"], None, "between 0.01 and 1000000"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--input-usd-per-1m", "0.009"], None, "between 0.01 and 1000000"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--input-usd-per-1m", "-1"], None, "between 0.01 and 1000000"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--input-usd-per-1m", "NaN"], None, "between 0.01 and 1000000"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--output-usd-per-1m", "Infinity"], None, "between 0.01 and 1000000"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--input-usd-per-1m", "1000001"], None, "between 0.01 and 1000000"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--provider", "openai-compat",
+          "--llm-base-url", "https://api.openai.com/v1\r\nX-Test: 1"],
+         {"LLM_API_KEY": "sk-test"}, "invalid --llm-base-url"),
+        (["--base-url", "https://redeal.dev", "--provider", "openai-compat"],
+         None, "missing API key"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--provider", "openai-compat"],
+         {"LLM_API_KEY": "sk-bad\nsecret-part"}, "invalid LLM_API_KEY"),
+    ]
+    for args, env, needle in bad_cases:
+        proc = _run_example("agent_market.py", args, extra_env=env)
+        assert proc.returncode != 0, f"expected error for {args}"
+        assert needle in proc.stderr, f"missing {needle!r} in {proc.stderr!r}"
+        assert "secret-part" not in proc.stderr
+
+    am = _load_agent_market()
+    redirect_followed = []
+
+    seen_ant_key = []
+
+    class HardeningHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            if self.path == "/redirect/v1/chat/completions":
+                self.send_response(302)
+                self.send_header("Location", "/secret")
+                self.end_headers()
+            elif self.path == "/secret":
+                redirect_followed.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+            elif self.path == "/ok/v1/messages":
+                seen_ant_key.append(self.headers.get("x-api-key"))
+                ok = json.dumps({
+                    "content": [{"type": "text", "text": '{"ok":1}'}],
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(ok)))
+                self.end_headers()
+                self.wfile.write(ok)
+            elif self.path == "/badkey/v1/messages":
+                err = b'{"error":"invalid x-api-key sk-super-secret-token"}'
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.end_headers()
+                self.wfile.write(err)
+            elif self.path == "/nousage/v1/chat/completions":
+                ok = json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(ok)))
+                self.end_headers()
+                self.wfile.write(ok)
+            else:
+                huge = b"{" + b" " * 270_000 + b"}"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(huge)))
+                self.end_headers()
+                self.wfile.write(huge)
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HardeningHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        with pytest.raises(RuntimeError, match="HTTP 302"):
+            am.call_llm("openai-compat", "gpt-4o-mini",
+                        f"{base}/redirect/v1/chat/completions", "sk-secret", "s", "u")
+        assert not redirect_followed
+
+        with pytest.raises(RuntimeError) as exc_401:
+            am.call_llm("anthropic", "claude-haiku-4-5",
+                        f"{base}/badkey/v1/messages", "sk-super-secret-token", "s", "u")
+        assert "HTTP 401" in str(exc_401.value)
+        assert "sk-super-secret-token" not in str(exc_401.value)
+
+        with pytest.raises(TypeError, match="usage"):
+            am.call_llm("openai-compat", "gpt-4o-mini",
+                        f"{base}/nousage/v1/chat/completions", None, "s", "u")
+
+        with pytest.raises(ValueError, match="byte cap"):
+            am.call_llm("openai-compat", "gpt-4o-mini",
+                        f"{base}/huge/v1/chat/completions", None, "s", "u")
+
+        text, in_t, out_t = am.call_llm(
+            "anthropic", "claude-haiku-4-5", f"{base}/ok/v1/messages",
+            "sk-ant-explicit", "s", "u",
+        )
+        assert text == '{"ok":1}' and (in_t, out_t) == (10, 5)
+        assert seen_ant_key == ["sk-ant-explicit"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    assert am.verify_task_answer(
+        am.TASKS[0], '{"a":' * 1500 + "1" + "}" * 1500
+    ) is False
+
+    void_expect = {
+        "mechanism": "auction.v1",
+        "direction": "reverse",
+        "unit": am.UNIT,
+        "bound": 100,
+        "min_commits": 2,
+        "terms_hash": "sha256:" + "0" * 64,
+        "external_ref": am.TASKS[0].external_ref,
+    }
+    void_cert = {
+        "deal_id": "d_" + "0" * 64,
+        "mechanism": "auction.v1",
+        "outcome": "VOID",
+        "terms_hash": void_expect["terms_hash"],
+        "external_ref": am.TASKS[0].external_ref,
+        "parties": [{"index": i, "label": b} for i, b in enumerate(am.BUILDERS)],
+        "void_flakers": [{"index": 1, "label": "builder_extract"}],
+        "result": None,
+    }
+    am.check_cert_binding(void_cert, void_cert["deal_id"], void_expect, list(am.BUILDERS))
+    bad_void = dict(void_cert, result={"outcome": "no_award"})
+    with pytest.raises(ValueError, match="null result"):
+        am.check_cert_binding(bad_void, bad_void["deal_id"], void_expect, list(am.BUILDERS))
+
+    monkeypatch.setattr(
+        am,
+        "run_task_auction",
+        lambda *a, **k: (void_cert, void_expect["terms_hash"], 100),
+    )
+    capsys.readouterr()
+    rc_void = am.main(["--base-url", "https://redeal.dev", "--pubkey-file", str(dummy_pk)])
+    out_void = capsys.readouterr().out
+    assert rc_void == 1
+    assert "VOID (flakers: builder_extract)" in out_void
