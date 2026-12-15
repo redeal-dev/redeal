@@ -628,7 +628,7 @@ def builder_prompts(builder: str, task: TaskSpec) -> tuple[str, str]:
     if builder == "builder_stock":
         system = (
             "You are an accurate engineering assistant. Output one JSON object "
-            "only matching the requested schema; no markdown tables or trailing "
+            "only matching the exact schema; no markdown tables or trailing "
             "explanations."
         )
         payload = task.raw_payload
@@ -1108,7 +1108,8 @@ def run(args: argparse.Namespace) -> int:
         )
         print("  Live LLM: export OPENAI_API_KEY=... &&")
         print("    uv run examples/agent_market.py --provider openai-compat")
-    print("  3 builders (1 API key here for demo convenience)")
+    mode_note = "1 API key" if api_key is not None else "1 local process"
+    print(f"  3 builders ({mode_note} here for demo convenience)")
     print("On Redeal: sealed bids, terms_hash, offline ML-DSA-65 cert")
     print("Off-protocol: LLM execution, verifier, simulated P&L (no funds held)\n")
 
@@ -1188,7 +1189,7 @@ def run(args: argparse.Namespace) -> int:
         status_tag = green("PASS") if passed else yellow("FAIL")
 
         print(
-            f"  executed  {status_tag} · real LLM cost {fmt_micro_usd(exec_cost)} "
+            f"  executed  {status_tag} · LLM usage cost {fmt_micro_usd(exec_cost)} "
             f"· net {fmt_micro_usd(payout - exec_cost, signed=True)}"
         )
         if args.compare_stock:
@@ -1220,7 +1221,7 @@ def run(args: argparse.Namespace) -> int:
         )
     )
     print(
-        f"  {'builder':<16} {'won':>3}  {'exec API cost':>13}  "
+        f"  {'builder':<16} {'won':>3}  {'exec LLM cost':>13}  "
         f"{'revenue':>12}  {'net profit':>12}"
     )
     for b in BUILDERS:
