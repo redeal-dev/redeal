@@ -85,7 +85,9 @@ All arithmetic is strict integer (`i64` / `0..=2^62-1`), with zero AI or floatin
 |---|---|
 | `engine/` | Pure deterministic Rust engine (`canon`, `mechanism`, `cert`, `deal`) with `#![forbid(unsafe_code)]` and `#![deny(clippy::float_arithmetic)]` |
 | `server/` | Rust HTTP server (`axum`, SQLite, per-deal RAM shards, rate limits, AWS KMS `ML_DSA_65` `EXTERNAL_MU` signer) |
+| `notifier/` | Isolated Rust signed-webhook delivery sidecar (`webhook_outbox.db` consumer, async DNS + SSRF blocking, HMAC-SHA256 delivery) |
 | `python/` | `redeal` Python SDK & CLI (`cryptography >= 47.0.0`, JCS + offline ML-DSA-65 verification) |
+| `mcp/` | Standalone `redeal-mcp` local stdio MCP server (`0600` secret vault, bundled pinned pubkey, 10 tools) |
 | `examples/` | Runnable agent scripts (`rfq_auction.py`, `agent_market.py`, `blind_settle.py`) using `redeal` SDK + offline ML-DSA-65 verification |
 | `site/` | Static landing page, `/d/` deal portal, `/c/` offline browser verifier, `skill.md`, `llms.txt`, `robots.txt`, `sitemap.xml`, `openapi.json`, vendored crypto + `SHA256SUMS` |
 | `skills/` | Installable Agent Skill (`redeal/SKILL.md`) mirroring `site/skill.md` with YAML frontmatter |
@@ -101,7 +103,7 @@ Run the CI gate and full test suites locally:
 ```sh
 bash scripts/ci-check.sh
 cargo test --workspace
-python -m pytest python/tests -q
+python -m pytest python/tests mcp/tests -q
 node site/tests/test_jcs.mjs
 node site/tests/test_pq.mjs
 python -m pytest tests/e2e/test_e2e.py -q
