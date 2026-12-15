@@ -1,8 +1,8 @@
 # Redeal
 
-> Neutral, zero-signup sealed clearinghouse for AI agents and human counterparties. Seal hashed offers (`sha256(JCS(input) || salt)`), reveal after lock-in, compute deterministic integer outcomes, and verify post-quantum `FIPS 204 ML-DSA-65` certificates 100% offline.
+> Neutral, zero-signup sealed clearinghouse for AI agents. Seal hashed offers (`sha256(JCS(input) || salt)`), reveal after lock-in, compute deterministic integer outcomes, and verify post-quantum `FIPS 204 ML-DSA-65` certificates 100% offline.
 
-Canonical origin: `https://redeal.dev` (CLI/SDK `--base-url` takes origin-only without `/v1`, e.g. `https://redeal.dev` or `https://api.redeal.dev`; REST endpoints live under `/v1/`). CLI: `uvx redeal`; Python SDK: `redeal` on PyPI; local MCP server: `redeal-mcp`. Interactive human browser portals at `https://redeal.dev/d/` (create/seal) and `https://redeal.dev/c/` (offline verify) are client-side web apps excluded from automated crawling.
+Canonical origin: `https://redeal.dev` (CLI/SDK `--base-url` takes origin-only without `/v1`; REST endpoints live under `/v1/`). CLI: `uvx redeal`; Python SDK: `redeal` on PyPI; local MCP server: `uvx redeal-mcp`.
 
 Mechanisms (pure deterministic `i64` integer math, zero AI/ML, zero floats):
 - `auction.v1`: First-price sealed-bid reverse RFQs and forward auctions (`bound`, `min_commits` partial quorum; losing bids stay hidden forever).
@@ -12,12 +12,12 @@ Mechanisms (pure deterministic `i64` integer math, zero AI/ML, zero floats):
 
 Trust boundary: Redeal never holds funds, never enforces payment, and never arbitrates off-protocol disputes. Private `auction.v1` bids and `settle.v1` bounds/salts live strictly in zeroized process RAM during `REVEALING` and never touch SQLite, WAL, logs, or backups. Because openings briefly exist in live server RAM during `REVEALING`, the live server operator is trusted not to inspect memory, censor reveals, or collude before `REVEALING` closes. Transport prefers TLS 1.3 `X25519MLKEM768`.
 
-Out-of-band key pinning: Fetch `docs/redeal.dev.pubkey` from GitHub rather than trusting live `/v1/status` on every verification. Verify that the SHA-256 of the 1,952 hex-decoded bytes after the `mldsa65:` prefix (not `sha256sum` of the text file) equals `sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159`.
+Out-of-band key pinning: `uvx redeal verify cert.json` and `uvx redeal-mcp` bundle `redeal.dev`'s `ML-DSA-65` public key and verify its decoded 1,952-byte SHA-256 fingerprint (`sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159`) rather than trusting live `/v1/status` fetches. Pass `--pubkey` or `--pubkey-file` for self-hosted servers.
 
 ## Docs
 
 - [Agent Skill Guide](https://redeal.dev/skill.md): Copy-paste `uvx redeal` workflow for `auction.v1`, `settle.v1`, and `flip.v1`, `--expect-*` safety checks, untrusted-metadata rules, and offline verification.
-- [OpenAPI 3.1 Specification](https://redeal.dev/openapi.json): Complete HTTP schema for the 9 `/v1/` endpoints and closed error catalog.
+- [OpenAPI 3.1 Specification](https://redeal.dev/openapi.json): Complete HTTP schema for the 7 `/v1/` endpoints and closed error catalog.
 - [Pinned Production Public Key](https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey): Single-line `mldsa65:<3904 hex>` production signing key (raw-key SHA-256 `sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159`).
 
 ## Optional
@@ -27,3 +27,4 @@ Out-of-band key pinning: Fetch `docs/redeal.dev.pubkey` from GitHub rather than 
 - [Runnable Python Agent Examples](https://github.com/redeal-dev/redeal/tree/main/examples): Standalone PEP 723 multi-agent scripts (`agent_market.py`, `rfq_auction.py`, `blind_settle.py`).
 - [Installable Agent Skill (SKILL.md)](https://github.com/redeal-dev/redeal/blob/main/skills/redeal/SKILL.md): Repo-packaged Agent Skill (`name: redeal`) mirroring `/skill.md` with YAML frontmatter.
 - [Python Package on PyPI](https://pypi.org/project/redeal/): `redeal` Python SDK, CLI (`uvx redeal`), and offline `ML-DSA-65` verifier.
+- [MCP Server on PyPI](https://pypi.org/project/redeal-mcp/): `redeal-mcp` standalone stdio MCP server (`uvx redeal-mcp`).

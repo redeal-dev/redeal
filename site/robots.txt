@@ -1,7 +1,5 @@
 User-agent: *
 Disallow: /v1/
-Disallow: /d
-Disallow: /c
 Allow: /
 
 Sitemap: https://redeal.dev/sitemap.xml

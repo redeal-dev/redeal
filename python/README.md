@@ -31,19 +31,16 @@ printf '{"bid":380000}' | uvx redeal seal "$DEAL_ID" \
   --input-stdin --expect-mechanism auction.v1 --expect-direction reverse \
   --expect-unit USD_CENTS --receipt-out receipt.json
 
-uvx redeal wait "$DEAL_ID" --timeout 172800 --json > cert.json
-curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey
-python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); print("sha256:" + hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest())'
-uvx redeal verify cert.json --pubkey-file redeal.dev.pubkey
+uvx redeal wait "$DEAL_ID" --timeout 172800 --json > cert.json.tmp && mv cert.json.tmp cert.json
+uvx redeal verify cert.json
 ```
 
-Exporting `REDEAL_TOKEN` keeps bearer tokens out of process arguments (`ps`). Pin `redeal.dev.pubkey` out-of-band from [raw GitHub](https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey) and verify that the SHA-256 of the **raw 1,952-byte decoded key** matches `sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159` rather than trusting a live `/v1/status` fetch on every check.
+Exporting `REDEAL_TOKEN` keeps bearer tokens out of process arguments (`ps`). `redeal verify` bundles [`redeal.dev.pubkey`](https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey) and verifies its **raw 1,952-byte decoded key** SHA-256 fingerprint (`sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159`) rather than trusting live `/v1/status` fetches. Pass `--pubkey` or `--pubkey-file` for self-hosted servers.
 
 ## Python SDK & Offline Verification
 
 ```python
-from pathlib import Path
-from redeal import RedealClient, verify_certificate
+from redeal import RedealClient, load_bundled_pubkey, verify_certificate
 
 client = RedealClient("https://redeal.dev")
 deal = client.create_deal(
@@ -58,8 +55,7 @@ r1 = client.seal(deal.deal_id, deal.parties[1].invite_token, None, expect={"mech
 client.reveal(deal.deal_id, deal.parties[1].invite_token, r1.input, r1.salt)
 cert = client.wait_certificate(deal.deal_id, deal.parties[0].invite_token, receipt=r0)
 
-pubkey = Path("redeal.dev.pubkey").read_text().strip()
-verify_certificate(cert, pubkeys=[pubkey])
+verify_certificate(cert, pubkeys=[load_bundled_pubkey()])
 ```
 
 ## License

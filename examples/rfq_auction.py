@@ -17,6 +17,11 @@ import urllib.parse
 
 from redeal import RedealClient, verify_certificate, verify_commitments
 
+try:
+    from redeal import load_bundled_pubkey
+except ImportError:
+    load_bundled_pubkey = None
+
 PROD_FINGERPRINT = (
     "sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"
 )
@@ -84,7 +89,7 @@ def parse_base_url(raw: str | None):
     base_url = f"{parsed.scheme}://{host}{port}"
     is_prod_redeal = (
         parsed.scheme == "https"
-        and parsed.hostname in ("redeal.dev", "api.redeal.dev")
+        and parsed.hostname == "redeal.dev"
         and port_num in (None, 443)
     )
     return base_url, parsed, is_loopback, is_prod_redeal
@@ -139,6 +144,8 @@ def resolve_pubkeys(
                 raise ValueError("malformed pubkey returned by /v1/status")
         return list(dict.fromkeys(raw))
     if is_prod_redeal:
+        if load_bundled_pubkey is not None:
+            return [load_bundled_pubkey()]
         pinned = (
             pathlib.Path(__file__).resolve().parent.parent
             / "docs"
@@ -166,20 +173,7 @@ def resolve_pubkeys(
     )
 
 
-def cert_link(
-    base_url: str,
-    parsed: urllib.parse.SplitResult,
-    is_prod_redeal: bool,
-    cert_id: str,
-) -> str:
-    if is_prod_redeal:
-        return f"Browser verifier: https://redeal.dev/c/{cert_id}"
-    if (
-        parsed.scheme == "https"
-        and parsed.hostname == "stage.redeal.dev"
-        and parsed.port in (None, 443)
-    ):
-        return f"Browser verifier: https://stage.redeal.dev/c/{cert_id}"
+def cert_link(base_url: str, cert_id: str) -> str:
     return f"Certificate JSON: {base_url}/v1/certificates/{cert_id}"
 
 
@@ -322,7 +316,7 @@ def run(args: argparse.Namespace) -> int:
     )
     fps = ", ".join(pubkey_fingerprint(pk) for pk in pubkeys)
     print(f"pubkey_fingerprint: {fps}")
-    print(cert_link(base_url, parsed, is_prod_redeal, creator_cert["cert_id"]))
+    print(cert_link(base_url, creator_cert["cert_id"]))
     return 0
 
 

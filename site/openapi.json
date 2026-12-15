@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Redeal v2 API",
-    "version": "2.1.0",
-    "description": "Sealed clearinghouse: create deals, commit, reveal, long-poll or receive signed webhooks, and fetch signed certificates."
+    "version": "2.2.0",
+    "description": "Sealed clearinghouse: create deals, commit, reveal, long-poll for transitions, and fetch signed certificates."
   },
   "servers": [
     {
@@ -282,91 +282,6 @@
           },
           "503": {
             "$ref": "#/components/responses/SignerUnavailable"
-          }
-        }
-      }
-    },
-    "/v1/deals/{deal_id}/webhook": {
-      "put": {
-        "summary": "Register or replace a signed transition webhook for caller role",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/DealId"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebhookPutRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Webhook registered",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookSubscription"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          },
-          "503": {
-            "$ref": "#/components/responses/WebhooksDisabled"
-          }
-        }
-      },
-      "delete": {
-        "summary": "Delete caller role webhook for this deal",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/DealId"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Webhook deleted",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookDeleteAck"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
           }
         }
       }
@@ -860,97 +775,10 @@
               "UNSUPPORTED_MEDIA_TYPE",
               "RATE_LIMITED",
               "INTERNAL_ERROR",
-              "SIGNER_UNAVAILABLE",
-              "WEBHOOKS_DISABLED"
+              "SIGNER_UNAVAILABLE"
             ]
           },
           "message": {
-            "type": "string"
-          }
-        }
-      },
-      "WebhookPutRequest": {
-        "type": "object",
-        "required": [
-          "url"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "url": {
-            "type": "string",
-            "maxLength": 512,
-            "description": "HTTPS webhook URL (loopback HTTP allowed in debug mode only)."
-          },
-          "secret": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$",
-            "description": "Optional 32-byte lower-hex HMAC-SHA256 secret; auto-generated if omitted."
-          },
-          "events": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "COMMITTING",
-                "REVEALING",
-                "CERTIFIED",
-                "VOID",
-                "EXPIRED",
-                "CANCELLED"
-              ]
-            }
-          }
-        }
-      },
-      "WebhookSubscription": {
-        "type": "object",
-        "required": [
-          "active",
-          "deal_id",
-          "events",
-          "secret",
-          "subscriber",
-          "url"
-        ],
-        "properties": {
-          "active": {
-            "type": "boolean"
-          },
-          "deal_id": {
-            "type": "string"
-          },
-          "events": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "secret": {
-            "type": "string"
-          },
-          "subscriber": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          }
-        }
-      },
-      "WebhookDeleteAck": {
-        "type": "object",
-        "required": [
-          "deal_id",
-          "deleted",
-          "subscriber"
-        ],
-        "properties": {
-          "deal_id": {
-            "type": "string"
-          },
-          "deleted": {
-            "type": "boolean"
-          },
-          "subscriber": {
             "type": "string"
           }
         }
@@ -1063,16 +891,6 @@
             }
           }
         },
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ApiError"
-            }
-          }
-        }
-      },
-      "WebhooksDisabled": {
-        "description": "Webhooks are not enabled on this server",
         "content": {
           "application/json": {
             "schema": {

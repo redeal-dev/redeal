@@ -39,7 +39,7 @@ You can also export `REDEAL_URL=http://127.0.0.1:8080` instead of passing `--bas
 
 ## Key Pinning & Verification
 
-- When targeting `https://redeal.dev` or `https://api.redeal.dev`, all scripts default to the out-of-band pinned key in [`../docs/redeal.dev.pubkey`](../docs/redeal.dev.pubkey) (raw 1,952-byte key SHA-256: `sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159`).
+- When targeting `https://redeal.dev`, all scripts default to the bundled pinned key (or [`../docs/redeal.dev.pubkey`](../docs/redeal.dev.pubkey), raw 1,952-byte key SHA-256: `sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159`).
 - `--dev-fetch-pubkey` is restricted strictly to `http://` loopback hosts (`127.0.0.1`, `localhost`, `::1`). Remote non-`redeal.dev` deployments (including `https://stage.redeal.dev` or self-hosted servers) require `--pubkey-file <path>` (compatible with raw `.pubkey` files or `redeal status --json` output).
 - Plaintext `http://` is rejected for all non-loopback hosts (both `--base-url` and `--llm-base-url`).
 

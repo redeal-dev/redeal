@@ -30,7 +30,7 @@ redeal.dev {
 		max_size 64KiB
 	}
 
-	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel /v1/deals/*/webhook
+	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel
 	request_body @small {
 		max_size 4KiB
 	}
@@ -45,31 +45,13 @@ redeal.dev {
 		}
 	}
 
-	@asset path /d/*.js /d/*.css /c/*.js /c/*.css /jcs-bigint.js /style.css /vendor/* /skill.md /openapi.json /robots.txt /sitemap.xml /llms.txt
+	@asset path /style.css /skill.md /openapi.json /robots.txt /sitemap.xml /llms.txt
 	handle @asset {
 		root * /srv/redeal/site
 		file_server
 	}
 
 	redir /index.html / permanent
-	redir /d /d/ permanent
-	redir /c /c/ permanent
-
-	@dpage path /d/*
-	handle @dpage {
-		header X-Robots-Tag "noindex, nofollow"
-		root * /srv/redeal/site/d
-		try_files {path} /index.html
-		file_server
-	}
-
-	@cpage path /c/*
-	handle @cpage {
-		header X-Robots-Tag "noindex, nofollow"
-		root * /srv/redeal/site/c
-		try_files {path} /index.html
-		file_server
-	}
 
 	handle {
 		root * /srv/redeal/site
@@ -77,7 +59,7 @@ redeal.dev {
 		file_server
 	}
 
-	@redact path /v1/certificates/* /c/*
+	@redact path /v1/certificates/*
 	log {
 		output file /var/log/caddy/redeal-access.log {
 			roll_size 10mb
@@ -117,60 +99,7 @@ api.redeal.dev {
 		-Server
 	}
 
-	request_body {
-		max_size 64KiB
-	}
-
-	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel /v1/deals/*/webhook
-	request_body @small {
-		max_size 4KiB
-	}
-
-	@v1 path /v1/*
-	handle @v1 {
-		reverse_proxy 127.0.0.1:8080 {
-			header_up X-Real-IP {remote_host}
-			header_up -X-Forwarded-For
-			header_up -X-Forwarded-Host
-			header_up -X-Forwarded-Proto
-		}
-	}
-
-	handle /robots.txt {
-		header Content-Type "text/plain; charset=utf-8"
-		respond <<TXT
-		User-agent: *
-		Disallow: /
-
-		TXT 200
-	}
-
-	handle {
-		respond "not found" 404
-	}
-
-	@redact path /v1/certificates/* /c/*
-	log {
-		output file /var/log/caddy/redeal-api-access.log {
-			roll_size 10mb
-			roll_keep 5
-		}
-		format filter {
-			wrap json
-			fields {
-				request>headers>Authorization delete
-				request>headers>Referer delete
-				request>headers>Cookie delete
-				request>uri query {
-					replace after_state REDACTED
-					replace wait_s REDACTED
-					delete token
-					delete secret
-				}
-			}
-		}
-	}
-	log_skip @redact
+	redir https://redeal.dev{uri} 308
 }
 
 www.redeal.dev {
@@ -209,7 +138,7 @@ stage.redeal.dev {
 		max_size 64KiB
 	}
 
-	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel /v1/deals/*/webhook
+	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel
 	request_body @small {
 		max_size 4KiB
 	}
@@ -224,7 +153,7 @@ stage.redeal.dev {
 		}
 	}
 
-	@asset path /d/*.js /d/*.css /c/*.js /c/*.css /jcs-bigint.js /style.css /vendor/* /skill.md /openapi.json /llms.txt
+	@asset path /style.css /skill.md /openapi.json /llms.txt
 	handle @asset {
 		root * /srv/redeal-stage/site
 		file_server
@@ -244,22 +173,6 @@ stage.redeal.dev {
 	}
 
 	redir /index.html / permanent
-	redir /d /d/ permanent
-	redir /c /c/ permanent
-
-	@dpage path /d/*
-	handle @dpage {
-		root * /srv/redeal-stage/site/d
-		try_files {path} /index.html
-		file_server
-	}
-
-	@cpage path /c/*
-	handle @cpage {
-		root * /srv/redeal-stage/site/c
-		try_files {path} /index.html
-		file_server
-	}
 
 	handle {
 		root * /srv/redeal-stage/site
@@ -267,7 +180,7 @@ stage.redeal.dev {
 		file_server
 	}
 
-	@redact path /v1/certificates/* /c/*
+	@redact path /v1/certificates/*
 	log {
 		output file /var/log/caddy/redeal-stage-access.log {
 			roll_size 10mb

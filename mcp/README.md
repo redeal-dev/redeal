@@ -38,7 +38,7 @@ CLI flags: `--base-url`, `--pubkey-file`, `--dev-fetch-pubkey` (loopback `http:/
 ## Security Notes
 
 - **Secret isolation:** The vault stores bearer tokens (`creator_token`, `invite_token`), sealed inputs, and salts on disk with `0700` parent directory and `0600` file permissions (symlinks and group/world-accessible files are refused). `redeal_save_token`, `redeal_seal`, `redeal_reveal`, and `redeal_list_vault` never echo raw tokens, salts, or sealed plaintext inputs back to the LLM context.
-- **Key pinning:** `https://redeal.dev` and `https://api.redeal.dev` pin the bundled `redeal.dev.pubkey` (raw 1,952-byte SHA-256 `sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159`). Custom hosts require `--pubkey-file` / `REDEAL_PUBKEY_FILE` (or `--dev-fetch-pubkey` strictly on loopback `http://`).
+- **Key pinning:** `https://redeal.dev` pins the bundled `redeal.dev.pubkey` (raw 1,952-byte SHA-256 `sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159`). Custom hosts require `--pubkey-file` / `REDEAL_PUBKEY_FILE` (or `--dev-fetch-pubkey` strictly on loopback `http://`).
 - **Prompt-injection defense:** Counterparty/creator strings (`external_ref`, `item`, `candidates`, `party_labels`) in `redeal_inspect_deal` and verified certificates are quarantined under `untrusted_metadata` with an explicit `untrusted_warning` — always enforce `expect` assertions when calling `redeal_seal`.
 
 ## License
