@@ -23,7 +23,7 @@ from .client import (
     check_terminal,
 )
 from .jcs import parse_strict
-from .verify import verify_certificate
+from .verify import _verify_certificate_fp, load_bundled_pubkey
 
 
 def _state_default():
@@ -212,9 +212,9 @@ def _parser():
     opt = lambda p, s, **k: [p.add_argument(f, **k) for f in s.split()]
     ps = {
         n: subs.add_parser(n, parents=[sub_p])
-        for n in ["create", "inspect", "cancel", "seal", "wait", "reveal", "cert", "webhook", "status", "verify"]
+        for n in ["create", "inspect", "cancel", "seal", "wait", "reveal", "cert", "status", "verify"]
     }
-    for n in ("inspect", "cancel", "seal", "wait", "reveal", "webhook"):
+    for n in ("inspect", "cancel", "seal", "wait", "reveal"):
         opt(ps[n], "deal_id")
         opt(ps[n], "--token --token-file")
     p = ps["create"]
@@ -246,9 +246,6 @@ def _parser():
     opt(ps["verify"], "cert_file")
     opt(ps["verify"], "--pubkey", action="append", dest="pubkey")
     opt(ps["verify"], "--pubkey-file --replay")
-    opt(ps["webhook"], "--url --secret --secret-file")
-    opt(ps["webhook"], "--event", action="append", dest="events")
-    opt(ps["webhook"], "--delete", action="store_true")
     return parser
 
 
@@ -285,15 +282,11 @@ def _create(client, args):
     data = _dict_of(client.create_deal(a.mechanism, parties, _params(a), a.commit_ttl, a.reveal_ttl, a.terms_hash, a.external_ref))
     if a.json:
         return _print(data, True) or 0
-    base = str(a.base_url).rstrip("/")
     print(f"deal_id: {data.get('deal_id')}\ncreator_token: {data.get('creator_token')}")
     for p in data.get("parties") or []:
         pd = p if isinstance(p, dict) else _dict_of(p)
         if pd.get("invite_token"):
-            who = f"party {pd.get('index')} ({pd.get('label')})"
-            print(
-                f"{who} invite_token: {pd['invite_token']}\n{who} invite_link: {base}/d/{data.get('deal_id')}#{pd['invite_token']}"
-            )
+            print(f"party {pd.get('index')} ({pd.get('label')}) invite_token: {pd['invite_token']}")
     return 0
 
 
@@ -358,24 +351,6 @@ def _wait(client, args, state_dir):
     return _print(cert, a.json) or _code(cert)
 
 
-def _webhook(client, args):
-    a = args
-    if bool(a.delete) == bool(a.url is not None):
-        raise ValueError("specify either --url or --delete")
-    if a.delete:
-        if a.secret is not None or a.secret_file is not None or a.events:
-            raise ValueError("--secret/--event cannot be combined with --delete")
-        return _print(client.delete_webhook(a.deal_id, a.token), a.json) or 0
-    secret = None
-    env_secret = os.environ.get("REDEAL_WEBHOOK_SECRET")
-    if a.secret is not None or a.secret_file is not None or env_secret is not None:
-        if env_secret is not None and not env_secret.strip() and a.secret is None and a.secret_file is None:
-            raise ValueError("invalid REDEAL_WEBHOOK_SECRET")
-        secret = _resolve_secret(a.secret, a.secret_file, "REDEAL_WEBHOOK_SECRET", "secret")
-    res = client.register_webhook(a.deal_id, a.token, a.url, secret=secret, events=a.events)
-    return _print(res, a.json) or 0
-
-
 def _reveal(client, args, state_dir):
     a, c = args, client
     if a.input_stdin:
@@ -422,16 +397,23 @@ def _pubkeys_file(path):
 
 def _verify(a):
     try:
-        pubkeys = list(a.pubkey or []) + (_pubkeys_file(_nonempty(a.pubkey_file)) if a.pubkey_file is not None else [])
-        if not pubkeys:
-            raise ValueError("at least one --pubkey is required")
+        explicit = a.pubkey is not None or a.pubkey_file is not None
+        if explicit:
+            pubkeys = list(a.pubkey or []) + (_pubkeys_file(_nonempty(a.pubkey_file)) if a.pubkey_file is not None else [])
+            if not pubkeys:
+                raise ValueError("no valid ML-DSA-65 pubkey found")
+            src = "explicit"
+        else:
+            pubkeys, src = [load_bundled_pubkey()], "bundled:redeal.dev.pubkey"
         reveals = parse_strict(Path(_nonempty(a.replay)).read_text()) if a.replay is not None else None
         if a.replay is not None and not isinstance(reveals, list):
             raise ValueError("replay must be a JSON array")
-        verify_certificate(Path(_nonempty(a.cert_file)).read_text(), pubkeys=pubkeys, reveals=reveals)
+        fp = _verify_certificate_fp(Path(_nonempty(a.cert_file)).read_text(), pubkeys=pubkeys, reveals=reveals)
     except Exception as e:  # noqa: BLE001
         return print(f"VERIFY_FAIL: {e}", file=sys.stderr) or 6
-    return _print({"ok": True} if a.json else "OK", a.json) or 0
+    if a.json:
+        return _print({"ok": True, "pubkey_fingerprint": fp, "pubkey_source": src}, True) or 0
+    return print(f"OK (redeal.dev {fp})" if src == "bundled:redeal.dev.pubkey" else f"OK ({fp})") or 0
 
 
 def main(argv=None, client_factory=None):
@@ -441,13 +423,13 @@ def main(argv=None, client_factory=None):
     except SystemExit as e:
         return 1 if e.code else 0
     if getattr(args, "version", False):
-        return print("redeal 2.1.0") or 0
+        return print("redeal 2.2.0") or 0
     if not getattr(args, "command", None):
         return parser.print_help() or 1
     if args.command == "verify":
         return _verify(args)
     try:
-        if args.command in ("inspect", "cancel", "seal", "wait", "reveal", "webhook"):
+        if args.command in ("inspect", "cancel", "seal", "wait", "reveal"):
             args.token = _resolve_secret(args.token, args.token_file, "REDEAL_TOKEN", "token")
         state_dir = Path(_nonempty(args.state_dir)) if getattr(args, "state_dir", None) is not None else _state_default()
         client = (client_factory or (lambda url: RedealClient(base_url=url)))(args.base_url or "https://redeal.dev")
@@ -459,7 +441,6 @@ def main(argv=None, client_factory=None):
             "wait": lambda: _wait(client, args, state_dir),
             "reveal": lambda: _reveal(client, args, state_dir),
             "cert": lambda: _cert(client, args, state_dir),
-            "webhook": lambda: _webhook(client, args),
             "status": lambda: _print(client.status(), args.json) or 0,
         }.get(args.command)
         return fn() if fn else 1

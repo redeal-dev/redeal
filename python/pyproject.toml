@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "redeal"
-version = "2.1.0"
+version = "2.2.0"
 description = "Redeal Python SDK, CLI, and offline ML-DSA-65 verifier"
 readme = "README.md"
 license = "MIT"
@@ -37,6 +37,9 @@ redeal = "redeal.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["redeal*"]
+
+[tool.setuptools.package-data]
+redeal = ["redeal.dev.pubkey"]
 
 [tool.ruff]
 line-length = 132

@@ -1,7 +1,7 @@
 """Offline ML-DSA-65 verification (spec 8.1)."""
 
 import hashlib
-import hmac
+import importlib.resources
 import struct
 
 from cryptography.exceptions import InvalidSignature
@@ -322,13 +322,30 @@ def _pubkeys(pubkeys):
     return out
 
 
+def pubkey_fingerprint(pubkey):
+    """Compute sha256:<hex> fingerprint of the decoded 1952-byte ML-DSA-65 public key."""
+    _req(_hex_pref(pubkey, "mldsa65:", 1952), "invalid ML-DSA-65 pubkey format")
+    return "sha256:" + hashlib.sha256(bytes.fromhex(pubkey[8:])).hexdigest()
+
+
+REDEAL_DEV_PUBKEY_SHA256 = "sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"
+
+
+def load_bundled_pubkey():
+    """Load bundled redeal.dev.pubkey and verify its SHA-256 fingerprint."""
+    text = importlib.resources.files("redeal").joinpath("redeal.dev.pubkey").read_text(encoding="utf-8").strip()
+    if pubkey_fingerprint(text) != REDEAL_DEV_PUBKEY_SHA256:
+        raise ValueError("bundled redeal.dev.pubkey fingerprint mismatch")
+    return text
+
+
 def _verify_sig(cert, pubkeys):
     s = cert["signature"]
     msg = jcs_bytes({k: v for k, v in cert.items() if k != "signature"})
     for raw in _pubkeys(pubkeys):
         try:
             MLDSA65PublicKey.from_public_bytes(raw).verify(bytes.fromhex(s[8:]), msg, context=b"")
-            return True
+            return "sha256:" + hashlib.sha256(raw).hexdigest()
         except (InvalidSignature, ValueError, TypeError):
             continue
     raise ValueError("bad signature")
@@ -383,10 +400,10 @@ def _params(mech, result):
     return {"candidates": result["candidates"], "pick": result["pick"]}
 
 
-def verify_certificate(cert, *, pubkeys, reveals=None):
+def _verify_certificate_fp(cert, *, pubkeys, reveals=None):
     value = _load(cert)
     outcome, mech, parties, result = _structural(value)
-    _verify_sig(value, pubkeys)
+    fp = _verify_sig(value, pubkeys)
     if outcome == "COMPUTED" and mech == "flip.v1":
         _flip_auto(value, parties, result)
     if reveals is not None:
@@ -397,6 +414,11 @@ def verify_certificate(cert, *, pubkeys, reveals=None):
         ins, salts = [by_idx[p["index"]][0] for p in active], [by_idx[p["index"]][1] for p in active]
         rec, _ = compute_result(mech, value["deal_id"], _params(mech, result), active, ins, salts)
         _req(jcs_bytes(rec) == jcs_bytes(result), "result mismatch")
+    return fp
+
+
+def verify_certificate(cert, *, pubkeys, reveals=None):
+    _verify_certificate_fp(cert, pubkeys=pubkeys, reveals=reveals)
     return True
 
 
@@ -408,27 +430,4 @@ def verify_commitments(cert, reveals, *, pubkeys=None):
     if outcome == "COMPUTED" and mech == "flip.v1":
         _flip_auto(value, parties, result)
     _req(_normalize(None, reveals, parties), "empty reveals")
-    return True
-
-
-def verify_webhook_signature(secret_hex, timestamp, raw_body, signature_header):
-    """Verify an X-Redeal-Signature (`sha256=<hex>`) HMAC-SHA256 webhook delivery."""
-    _req(is_lower_hex(secret_hex, 32, 32), "bad webhook secret")
-    if type(timestamp) is int and timestamp >= 0:
-        ts_bytes = str(timestamp).encode("ascii")
-    elif isinstance(timestamp, str) and timestamp.isascii() and timestamp.isdigit():
-        ts_bytes = timestamp.encode("ascii")
-    else:
-        raise ValueError("bad webhook timestamp")
-    if isinstance(raw_body, (bytes, bytearray)):
-        body_bytes = bytes(raw_body)
-    elif isinstance(raw_body, str):
-        body_bytes = raw_body.encode("utf-8")
-    else:
-        raise TypeError("bad raw_body")
-    _req(isinstance(signature_header, str) and signature_header.startswith("sha256="), "bad signature header")
-    sig_hex = signature_header[7:]
-    _req(is_lower_hex(sig_hex, 32, 32), "bad signature hex")
-    expected = hmac.new(bytes.fromhex(secret_hex), ts_bytes + b"." + body_bytes, hashlib.sha256).hexdigest()
-    _req(hmac.compare_digest(expected, sig_hex), "webhook signature mismatch")
     return True

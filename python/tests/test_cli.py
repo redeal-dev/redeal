@@ -57,14 +57,6 @@ class StubClient:
             parties=[DealParty(index=0, label="a", committed=self.committed), DealParty(index=1, label="b")],
         )
 
-    def register_webhook(self, deal_id, token, url, *, secret=None, events=None):
-        self.last_webhook = ("put", deal_id, token, url, secret, events)
-        return {"deal_id": deal_id, "url": url, "active": True}
-
-    def delete_webhook(self, deal_id, token):
-        self.last_webhook = ("delete", deal_id, token)
-        return {"deal_id": deal_id, "deleted": True}
-
     def cancel_deal(self, deal_id, creator_token):
         return {"deal_id": deal_id, "state": "CANCELLED"}
 
@@ -643,12 +635,60 @@ def test_salt_file_and_reveal_mode_edge_cases(tmp_path, monkeypatch, capsys):
     assert "invalid REDEAL_SALT" in capsys.readouterr().err
 
 
-def test_cli_v21_long_poll_webhook_and_version(monkeypatch, capsys):
+def test_create_text_no_invite_link_and_verify_bundled_vs_explicit(tmp_path, capsys):
+    stub = StubClient()
+    factory = factory_for(stub)
+    rc = main(
+        ["create", "--mechanism", "auction.v1", "--party", "a", "--party", "b", "--params", '{"direction":"reverse","unit":"USD"}'],
+        client_factory=factory,
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "invite_token:" in out
+    assert "invite_link:" not in out
+    assert "/d/" not in out
+
+    kms_cert = Path(__file__).resolve().parents[2] / "vectors" / "kms-smoke.json"
+    docs_pk = Path(__file__).resolve().parents[2] / "docs" / "redeal.dev.pubkey"
+    fp = "sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"
+
+    # Default (no --pubkey/--pubkey-file) uses bundled redeal.dev.pubkey
+    assert main(["verify", str(kms_cert)], client_factory=factory) == 0
+    assert capsys.readouterr().out.strip() == f"OK (redeal.dev {fp})"
+
+    assert main(["verify", str(kms_cert), "--json"], client_factory=factory) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "ok": True,
+        "pubkey_fingerprint": fp,
+        "pubkey_source": "bundled:redeal.dev.pubkey",
+    }
+
+    # Explicit --pubkey-file prints explicit format
+    assert main(["verify", str(kms_cert), "--pubkey-file", str(docs_pk)], client_factory=factory) == 0
+    assert capsys.readouterr().out.strip() == f"OK ({fp})"
+
+    assert main(["verify", str(kms_cert), "--pubkey-file", str(docs_pk), "--json"], client_factory=factory) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "ok": True,
+        "pubkey_fingerprint": fp,
+        "pubkey_source": "explicit",
+    }
+
+    # Fail-closed when explicit --pubkey-file is empty or --pubkey is invalid (never falls back to bundled)
+    empty_pk = tmp_path / "empty.pubkey"
+    empty_pk.write_text("# no keys\n")
+    assert main(["verify", str(kms_cert), "--pubkey-file", str(empty_pk)], client_factory=factory) == 6
+    assert "VERIFY_FAIL:" in capsys.readouterr().err
+    assert main(["verify", str(kms_cert), "--pubkey", ""], client_factory=factory) == 6
+    assert "VERIFY_FAIL:" in capsys.readouterr().err
+
+
+def test_cli_long_poll_and_version(capsys):
     stub = StubClient()
     factory = factory_for(stub)
 
     assert main(["--version"], client_factory=factory) == 0
-    assert capsys.readouterr().out.strip() == "redeal 2.1.0"
+    assert capsys.readouterr().out.strip() == "redeal 2.2.0"
 
     states = ["OPEN", "REVEALING"]
 
@@ -662,15 +702,4 @@ def test_cli_v21_long_poll_webhook_and_version(monkeypatch, capsys):
     assert stub.wait_calls[0] == (None, None)
     assert stub.wait_calls[1][0] == "OPEN"
     assert stub.wait_calls[1][1] in (9, 10)
-
-    assert (
-        main(
-            ["webhook", DEAL, "--token", CT, "--url", "https://hooks.example.com/cb", "--event", "CERTIFIED", "--json"],
-            client_factory=factory,
-        )
-        == 0
-    )
-    assert stub.last_webhook == ("put", DEAL, CT, "https://hooks.example.com/cb", None, ["CERTIFIED"])
-    assert main(["webhook", DEAL, "--token", CT, "--delete", "--json"], client_factory=factory) == 0
-    assert stub.last_webhook == ("delete", DEAL, CT)
     assert main(["webhook", DEAL, "--token", CT], client_factory=factory) == 1

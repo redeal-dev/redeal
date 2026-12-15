@@ -231,19 +231,6 @@ class RedealClient:
             req_timeout = float(wait_s) + 5.0 if self.timeout is None else max(float(self.timeout), float(wait_s) + 5.0)
         return Deal.from_api(self._request("GET", path, token=token, timeout=req_timeout))
 
-    def register_webhook(self, deal_id, token, url, *, secret=None, events=None):
-        body = {"url": url}
-        if secret is not None:
-            if not is_lower_hex(secret, 32, 32):
-                raise ValueError("secret must be 64 lower-hex chars")
-            body["secret"] = secret
-        if events is not None:
-            body["events"] = list(events)
-        return self._request("PUT", f"/v1/deals/{_check_id(deal_id, 'd_')}/webhook", token=token, body_obj=body)
-
-    def delete_webhook(self, deal_id, token):
-        return self._request("DELETE", f"/v1/deals/{_check_id(deal_id, 'd_')}/webhook", token=token)
-
     def cancel_deal(self, deal_id, creator_token):
         return self._request("POST", f"/v1/deals/{_check_id(deal_id, 'd_')}/cancel", token=creator_token)
 

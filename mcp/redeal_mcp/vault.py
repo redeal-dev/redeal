@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import importlib.resources
 import json
 import os
 import re
@@ -15,15 +13,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from redeal import SealReceipt
+from redeal import REDEAL_DEV_PUBKEY_SHA256, SealReceipt, load_bundled_pubkey, pubkey_fingerprint
 from redeal.jcs import is_lower_hex, parse_strict
 
-REDEAL_DEV_PUBKEY_SHA256 = "sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"
+__all__ = [
+    "MAX_PUBKEY_FILE_BYTES",
+    "REDEAL_DEV_PUBKEY_SHA256",
+    "ServerPolicy",
+    "Vault",
+    "clean_secret",
+    "default_vault_path",
+    "load_bundled_pubkey",
+    "load_pubkey_file",
+    "pubkey_fingerprint",
+    "resolve_policy",
+    "validate_deal_id",
+]
+
 MAX_PUBKEY_FILE_BYTES = 262_144
 _PUBKEY_RE = re.compile(r"\Amldsa65:[0-9a-f]{3904}\Z")
 _DEAL_ID_RE = re.compile(r"\Ad_[0-9a-f]{64}\Z")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-_PINNED_REDEAL_HOSTS = frozenset({"redeal.dev", "api.redeal.dev"})
+_PINNED_REDEAL_HOSTS = frozenset({"redeal.dev"})
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
@@ -50,22 +61,6 @@ def validate_deal_id(deal_id: str) -> str:
     if not isinstance(deal_id, str) or not _DEAL_ID_RE.match(deal_id):
         raise ValueError(f"invalid deal_id: {deal_id!r}")
     return deal_id
-
-
-def pubkey_fingerprint(pubkey: str) -> str:
-    """Compute sha256:<hex> fingerprint of the decoded 1952-byte ML-DSA-65 public key."""
-    if not isinstance(pubkey, str) or not _PUBKEY_RE.match(pubkey):
-        raise ValueError("invalid ML-DSA-65 pubkey format (expected mldsa65:<3904 lowercase hex>)")
-    raw = bytes.fromhex(pubkey[8:])
-    return "sha256:" + hashlib.sha256(raw).hexdigest()
-
-
-def load_bundled_pubkey() -> str:
-    """Load bundled redeal.dev.pubkey and verify its SHA-256 fingerprint."""
-    text = importlib.resources.files("redeal_mcp").joinpath("redeal.dev.pubkey").read_text(encoding="utf-8").strip()
-    if pubkey_fingerprint(text) != REDEAL_DEV_PUBKEY_SHA256:
-        raise ValueError("bundled redeal.dev.pubkey fingerprint mismatch")
-    return text
 
 
 def load_pubkey_file(path: str | Path) -> tuple[str, ...]:

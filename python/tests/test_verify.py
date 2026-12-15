@@ -5,6 +5,7 @@ import pytest
 from conftest import VECTORS
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 
+from redeal import REDEAL_DEV_PUBKEY_SHA256, load_bundled_pubkey, pubkey_fingerprint
 from redeal.client import SealReceipt
 from redeal.jcs import MAX_BID, commitment_of, is_lower_hex, jcs_bytes
 from redeal.verify import compute_result, verify_certificate, verify_commitments
@@ -727,3 +728,11 @@ def test_verify_structural_top_timing_party_edges():
     bad_fdnb["parties"][0] = {"index": 0, "label": "alice", "did_not_bid": True}
     with pytest.raises(ValueError):
         verify_certificate(sign(bad_fdnb), pubkeys=[PUB])
+
+
+def test_load_bundled_pubkey_and_fingerprint():
+    pk = load_bundled_pubkey()
+    assert pubkey_fingerprint(pk) == REDEAL_DEV_PUBKEY_SHA256
+    assert verify_certificate(load("kms-smoke.json"), pubkeys=[pk]) is True
+    with pytest.raises(ValueError, match="invalid ML-DSA-65 pubkey"):
+        pubkey_fingerprint("mldsa65:bad")

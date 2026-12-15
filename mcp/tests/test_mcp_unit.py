@@ -148,12 +148,13 @@ def test_resolve_policy_tls_loopback_and_pinning(tmp_path):
         assert pol.dev_fetch_pubkey is True
         assert pol.pinned is False
 
-    # Bundled pin for redeal.dev and api.redeal.dev
-    for host in ("https://redeal.dev", "https://api.redeal.dev"):
-        pol = resolve_policy(host)
-        assert pol.pinned is True
-        assert len(pol.pubkeys) == 1
-        assert pubkey_fingerprint(pol.pubkeys[0]) == REDEAL_DEV_PUBKEY_SHA256
+    # Bundled pin for redeal.dev; api.redeal.dev requires explicit pubkey-file
+    pol = resolve_policy("https://redeal.dev")
+    assert pol.pinned is True
+    assert len(pol.pubkeys) == 1
+    assert pubkey_fingerprint(pol.pubkeys[0]) == REDEAL_DEV_PUBKEY_SHA256
+    with pytest.raises(ValueError, match="pubkey-file"):
+        resolve_policy("https://api.redeal.dev")
 
     # Custom host without pubkey file rejected
     with pytest.raises(ValueError, match="pubkey-file"):
