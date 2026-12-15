@@ -56,16 +56,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Setup Node 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
-
-      - name: Install Python test dependencies and Playwright Chromium
+      - name: Install Python test dependencies
         run: |
           python -m pip install "pip==26.3.1"
-          python -m pip install -e ./python -e ./mcp "pytest==9.2.0" "ruff==0.17.7" "playwright==1.66.0"
-          playwright install --with-deps chromium
+          python -m pip install -e ./python -e ./mcp "pytest==9.2.0" "ruff==0.17.7"
 
       - name: Run lockfile-verified CI gate
         run: |
@@ -73,55 +67,71 @@ jobs:
           bash scripts/ci-check.sh
           git diff --exit-code Cargo.lock
 
-      - name: Build server and notifier and run Rust tests
+      - name: Build server and run Rust tests
         run: |
           cargo build --locked -p server
-          cargo build --locked -p notifier
           cargo test --locked -p engine -p server
-          cargo test --locked -p notifier
-          cargo test --release --locked -p notifier release_build_forces_allow_loopback_false
 
       - name: Run Python and MCP unit tests
         run: python -m pytest python/tests mcp/tests -q
 
-      - name: Build and smoke-test redeal-mcp wheel and sdist offline
+      - name: Build and smoke-test redeal and redeal-mcp wheels and sdists offline
         run: |
-          rm -rf dist-mcp /tmp/mcp-build /tmp/mcp-smoke-whl /tmp/mcp-smoke-sdist
-          python -m venv /tmp/mcp-build
-          /tmp/mcp-build/bin/python -m pip install "pip==26.3.1" "build==1.6.1" "hatchling==1.27.0" "twine==7.0.0"
-          /tmp/mcp-build/bin/python -m build --no-isolation mcp --outdir dist-mcp
-          /tmp/mcp-build/bin/twine check --strict dist-mcp/*
+          rm -rf dist dist-mcp /tmp/pkg-build /tmp/pkg-smoke-whl /tmp/pkg-smoke-sdist
+          python -m venv /tmp/pkg-build
+          /tmp/pkg-build/bin/python -m pip install "pip==26.3.1" "build==1.6.1" "setuptools==84.2.1" "hatchling==1.27.0" "twine==7.0.0"
+          /tmp/pkg-build/bin/python -m build --no-isolation python --outdir dist
+          /tmp/pkg-build/bin/python -m build --no-isolation mcp --outdir dist-mcp
+          /tmp/pkg-build/bin/twine check --strict dist/* dist-mcp/*
           python - <<'PY'
           import glob, tarfile, zipfile
+          py_whl = glob.glob("dist/redeal-*.whl")[0]
+          with zipfile.ZipFile(py_whl) as zf:
+              py_wnames = set(zf.namelist())
+          assert "redeal/redeal.dev.pubkey" in py_wnames, "missing bundled pubkey in redeal wheel"
+          assert not any(n.startswith("tests/") or "/tests/" in n for n in py_wnames), "tests leaked into redeal wheel"
+          py_sdist = glob.glob("dist/redeal-*.tar.gz")[0]
+          with tarfile.open(py_sdist, "r:gz") as tf:
+              py_snames = tf.getnames()
+          assert any(n.endswith("/redeal/redeal.dev.pubkey") for n in py_snames), "missing pubkey in redeal sdist"
+          assert not any("__pycache__" in n or n.endswith(".pyc") for n in py_snames), "cache leaked into redeal sdist"
+
           whl = glob.glob("dist-mcp/redeal_mcp-*.whl")[0]
           with zipfile.ZipFile(whl) as zf:
               wnames = set(zf.namelist())
-          assert "redeal_mcp/redeal.dev.pubkey" in wnames, "missing bundled pubkey in wheel"
+          assert "redeal_mcp/redeal.dev.pubkey" not in wnames, "unexpected duplicate pubkey in mcp wheel"
           assert any(n.endswith("/licenses/LICENSE") for n in wnames), "missing LICENSE in wheel"
           assert not any(n.startswith("tests/") or "/tests/" in n for n in wnames), "tests leaked into wheel"
           sdist = glob.glob("dist-mcp/redeal_mcp-*.tar.gz")[0]
           with tarfile.open(sdist, "r:gz") as tf:
               snames = tf.getnames()
-          assert any(n.endswith("/redeal_mcp/redeal.dev.pubkey") for n in snames), "missing pubkey in sdist"
+          assert not any("redeal.dev.pubkey" in n for n in snames), "unexpected duplicate pubkey in mcp sdist"
           assert any(n.endswith("/LICENSE") for n in snames), "missing LICENSE in sdist"
           assert not any("__pycache__" in n or n.endswith(".pyc") for n in snames), "cache leaked into sdist"
           PY
           for kind in whl sdist; do
-            venv="/tmp/mcp-smoke-$kind"
-            art="dist-mcp/redeal_mcp-*.whl"
-            [ "$kind" = "sdist" ] && art="dist-mcp/redeal_mcp-*.tar.gz"
+            venv="/tmp/pkg-smoke-$kind"
+            py_art="dist/redeal-*.whl"
+            mcp_art="dist-mcp/redeal_mcp-*.whl"
+            if [ "$kind" = "sdist" ]; then
+              py_art="dist/redeal-*.tar.gz"
+              mcp_art="dist-mcp/redeal_mcp-*.tar.gz"
+            fi
             python -m venv "$venv"
-            "$venv/bin/python" -m pip install "pip==26.3.1" ./python $art
-            (cd /tmp && "$venv/bin/redeal-mcp" --help >/dev/null && "$venv/bin/python" -c "from redeal_mcp.vault import load_bundled_pubkey; load_bundled_pubkey()")
+            "$venv/bin/python" -m pip install "pip==26.3.1" $py_art $mcp_art
+            (
+              cd /tmp
+              out="$("$venv/bin/redeal" verify "$GITHUB_WORKSPACE/vectors/kms-smoke.json")"
+              [ "$out" = "OK (redeal.dev sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159)" ] || {
+                echo "unexpected $kind verify output: $out"; exit 1;
+              }
+              "$venv/bin/redeal-mcp" --help >/dev/null
+              "$venv/bin/python" -c "from redeal_mcp.vault import load_bundled_pubkey; load_bundled_pubkey()"
+            )
           done
 
-      - name: Run browser JS JCS and ML-DSA-65 tests
-        run: |
-          node site/tests/test_jcs.mjs
-          node site/tests/test_pq.mjs
-
-      - name: Run live E2E and Playwright browser tests
-        run: python -m pytest tests/e2e/test_e2e.py tests/e2e/test_playwright.py -q
+      - name: Run live E2E tests
+        run: python -m pytest tests/e2e/test_e2e.py -q
 
   python-matrix:
     runs-on: ubuntu-24.04

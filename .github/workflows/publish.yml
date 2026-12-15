@@ -62,7 +62,7 @@ jobs:
           assert py_ver == ver, f"pyproject.toml {py_ver!r} != tag {ver!r}"
 
           if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", ver):
-              for crate in ("engine/Cargo.toml", "server/Cargo.toml", "notifier/Cargo.toml"):
+              for crate in ("engine/Cargo.toml", "server/Cargo.toml"):
                   with open(crate, "rb") as fh:
                       c_ver = tomllib.load(fh)["package"]["version"]
                   assert c_ver == ver, f"{crate} {c_ver!r} != tag {ver!r}"
@@ -139,6 +139,7 @@ jobs:
               fh.write(buf.getvalue())
           os.replace(tmp_sdist, sdist_path)
 
+          sdist_names = []
           with tarfile.open(sdist_path, "r:gz") as check_tf:
               for m in check_tf.getmembers():
                   check_safe_rel(m.name)
@@ -152,13 +153,20 @@ jobs:
                       or "xattr" in k.lower()
                   ]
                   assert not bad_pax, f"residual pax_headers on {m.name!r}: {bad_pax}"
+                  sdist_names.append(m.name)
+          assert any(n.endswith("/redeal/redeal.dev.pubkey") for n in sdist_names), (
+              "missing redeal/redeal.dev.pubkey in sdist"
+          )
 
           whl_path = os.path.join("dist", whl_name)
           allowed_top = {"redeal", f"redeal-{ver}.dist-info"}
+          wnames = set()
           with zipfile.ZipFile(whl_path, "r") as zf:
               for info in zf.infolist():
                   parts = check_safe_rel(info.filename, ban_tests=True)
                   assert parts[0] in allowed_top, f"unexpected wheel entry: {info.filename!r}"
+                  wnames.add(info.filename)
+          assert "redeal/redeal.dev.pubkey" in wnames, "missing bundled pubkey in wheel"
 
           def sha256_file(path):
               h = hashlib.sha256()
@@ -246,8 +254,15 @@ jobs:
           p = pathlib.Path(redeal.__file__).resolve()
           assert "site-packages" in p.parts, f"unexpected import path: {p}"
           PY
-              out="$("$venv/bin/redeal" verify "$GITHUB_WORKSPACE/vectors/kms-smoke.json" --pubkey-file "$GITHUB_WORKSPACE/docs/redeal.dev.pubkey")"
-              [ "$out" = "OK" ] || { echo "unexpected $kind verify output: $out"; exit 1; }
+              out_bundled="$("$venv/bin/redeal" verify "$GITHUB_WORKSPACE/vectors/kms-smoke.json")"
+              want_fp="sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"
+              [ "$out_bundled" = "OK (redeal.dev $want_fp)" ] || {
+                echo "unexpected $kind bundled verify output: $out_bundled"; exit 1;
+              }
+              out_explicit="$("$venv/bin/redeal" verify "$GITHUB_WORKSPACE/vectors/kms-smoke.json" --pubkey-file "$GITHUB_WORKSPACE/docs/redeal.dev.pubkey")"
+              [ "$out_explicit" = "OK ($want_fp)" ] || {
+                echo "unexpected $kind explicit verify output: $out_explicit"; exit 1;
+              }
             )
           done
 

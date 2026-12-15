@@ -1,4 +1,4 @@
-"""Live full-stack E2E: compiled server binary + Python SDK/CLI + JS matrix.
+"""Live full-stack E2E: compiled server binary + Python SDK/CLI + static HTTP.
 
 Runs the real `server --dev-insecure-signer` binary (exact spawned PID is
 terminated in fixture teardown; never pkill by name).
@@ -6,15 +6,14 @@ terminated in fixture teardown; never pkill by name).
 
 import ast
 import errno
-import glob
 import hashlib
+import http.client
 import http.server
 import importlib.util
 import json
 import os
 import pathlib
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -27,6 +26,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "python"))
 
+from harness import Harness
 from redeal import (
     DealCancelledError,
     DealExpiredError,
@@ -37,11 +37,6 @@ from redeal import (
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SERVER_BIN = os.path.join(ROOT, "target", "debug", "server")
-NODE_CANDIDATES = [
-    os.environ.get("REDEAL_NODE_BIN"),
-    shutil.which("node"),
-] + sorted(glob.glob(os.path.join(
-    ROOT, ".venv/lib/python*/site-packages/playwright/driver/node")))
 SEED_HEX = "00" * 32
 
 
@@ -102,26 +97,6 @@ def pubkeys(client):
     return keys
 
 
-def node_bin():
-    for cand in NODE_CANDIDATES:
-        if cand and os.path.exists(cand):
-            return cand
-    return None
-
-
-def js_verify(cert_path, pubkey):
-    node = node_bin()
-    if not node:
-        pytest.fail("BLOCKED: node binary unavailable for JS PQC matrix leg")
-    out = subprocess.run(
-        [node, os.path.join(ROOT, "tests", "e2e", "verify_matrix.mjs"),
-         str(cert_path), pubkey],
-        check=False, capture_output=True, text=True, timeout=60,
-    )
-    assert out.returncode == 0, out.stdout + out.stderr
-    assert "MATRIX_JS_VERIFY_OK" in out.stdout
-
-
 def run_auction(client, params, labels, bids, expect):
     parties = [{"label": x} for x in labels]
     deal = client.create_deal(
@@ -141,7 +116,7 @@ def run_auction(client, params, labels, bids, expect):
     return deal, receipts, cert
 
 
-def test_auction_full_py_js_matrix(live, tmp_path):
+def test_auction_full_flow(live):
     _srv, client = live
     expect = {"mechanism": "auction.v1", "direction": "reverse",
               "unit": "USD_CENTS", "bound": 500000}
@@ -154,9 +129,6 @@ def test_auction_full_py_js_matrix(live, tmp_path):
     assert cert["result"]["winner"] == "vendor_b"
     assert cert["result"]["price"] == 380000
     assert verify_certificate(cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]) is True
-    cert_path = tmp_path / "cert.json"
-    cert_path.write_text(json.dumps(cert))
-    js_verify(cert_path, client.status()["current_pubkey"])
 
 
 def test_auction_tie_no_award_max(live):
@@ -413,6 +385,24 @@ def test_cli_live_flow(live, tmp_path):
         srv.base, state)
     assert verified_status.returncode == 0, verified_status.stderr + verified_status.stdout
     assert "OK" in verified_status.stdout
+
+    # Non-JSON create output prints invite_token without invite_link / /d/.
+    text_create = cli_run(
+        ["create", "--mechanism", "auction.v1", "--party", "a", "--party", "b",
+         "--params", '{"direction":"reverse","unit":"USD"}'],
+        srv.base, state)
+    assert text_create.returncode == 0, text_create.stderr
+    assert "invite_token:" in text_create.stdout
+    assert "invite_link:" not in text_create.stdout and "/d/" not in text_create.stdout
+
+    # Default verify (no --pubkey/--pubkey-file) uses bundled redeal.dev.pubkey.
+    kms_smoke = os.path.join(ROOT, "vectors", "kms-smoke.json")
+    default_verify = cli_run(["verify", kms_smoke], srv.base, state)
+    assert default_verify.returncode == 0, default_verify.stderr
+    assert (
+        default_verify.stdout.strip()
+        == "OK (redeal.dev sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159)"
+    )
 
 
 def _run_example(script, args, extra_env=None):
@@ -1114,8 +1104,6 @@ def test_discovery_surfaces_and_caddyfile():
     want_robots = [
         "User-agent: *",
         "Disallow: /v1/",
-        "Disallow: /d",
-        "Disallow: /c",
         "Allow: /",
         "",
         "Sitemap: https://redeal.dev/sitemap.xml",
@@ -1137,7 +1125,7 @@ def test_discovery_surfaces_and_caddyfile():
 
     rp = urllib.robotparser.RobotFileParser()
     rp.parse(robots_lines)
-    for blocked in ("/v1/status", "/d", "/d/", "/d/d_123", "/c", "/c/", "/c/c_123"):
+    for blocked in ("/v1/status",):
         assert _is_disallowed(blocked), blocked
         assert not rp.can_fetch("GPTBot", blocked), blocked
     for allowed in ("/", "/llms.txt", "/skill.md", "/openapi.json", "/sitemap.xml"):
@@ -1222,24 +1210,22 @@ def test_discovery_surfaces_and_caddyfile():
     for host in ("redeal.dev", "stage.redeal.dev"):
         stripped = [ln.strip() for ln in blocks[host]]
         assert "redir /index.html / permanent" in stripped, host
-        assert "redir /d /d/ permanent" in stripped, host
-        assert "redir /c /c/ permanent" in stripped, host
+        assert "redir /d /d/ permanent" not in stripped, host
+        assert "redir /c /c/ permanent" not in stripped, host
+        assert "handle @dpage {" not in stripped and "handle @cpage {" not in stripped, host
         assert "try_files {path} {path}/index.html" in stripped, host
         assert "try_files {path} {path}/index.html /index.html" not in stripped, host
 
     prod_stripped = [ln.strip() for ln in blocks["redeal.dev"]]
     assert 'X-Robots-Tag "noindex, nofollow"' not in prod_stripped
     assert "handle /robots.txt {" not in prod_stripped
-    for handle_hdr in ("handle @dpage {", "handle @cpage {"):
-        sub = _extract_caddy_subblock(blocks["redeal.dev"], handle_hdr)
-        assert 'header X-Robots-Tag "noindex, nofollow"' in sub, handle_hdr
 
     prod_assets = set(
         next(
             ln.strip() for ln in blocks["redeal.dev"] if ln.strip().startswith("@asset ")
         ).split()
     )
-    for p in ("/robots.txt", "/sitemap.xml", "/llms.txt", "/skill.md", "/openapi.json"):
+    for p in ("/style.css", "/robots.txt", "/sitemap.xml", "/llms.txt", "/skill.md", "/openapi.json"):
         assert p in prod_assets, p
 
     stage_assets = set(
@@ -1249,17 +1235,53 @@ def test_discovery_surfaces_and_caddyfile():
             if ln.strip().startswith("@asset ")
         ).split()
     )
-    assert "/llms.txt" in stage_assets
+    assert "/llms.txt" in stage_assets and "/style.css" in stage_assets
     assert "/robots.txt" not in stage_assets and "/sitemap.xml" not in stage_assets
 
-    for host in ("api.redeal.dev", "stage.redeal.dev"):
-        stripped = [ln.strip() for ln in blocks[host]]
-        assert 'X-Robots-Tag "noindex, nofollow"' in stripped, host
-        sub = _extract_caddy_subblock(blocks[host], "handle /robots.txt {")
-        assert 'header Content-Type "text/plain; charset=utf-8"' in sub, host
-        assert "respond <<TXT" in sub and "User-agent: *" in sub, host
-        assert "Disallow: /" in sub and "TXT 200" in sub, host
-        assert not any("\\n" in ln for ln in sub), host
+    stage_stripped = [ln.strip() for ln in blocks["stage.redeal.dev"]]
+    assert 'X-Robots-Tag "noindex, nofollow"' in stage_stripped
+    sub = _extract_caddy_subblock(blocks["stage.redeal.dev"], "handle /robots.txt {")
+    assert 'header Content-Type "text/plain; charset=utf-8"' in sub
+    assert "respond <<TXT" in sub and "User-agent: *" in sub
+    assert "Disallow: /" in sub and "TXT 200" in sub
+    assert not any("\\n" in ln for ln in sub)
 
     s_sub = _extract_caddy_subblock(blocks["stage.redeal.dev"], "handle /sitemap.xml {")
     assert 'respond "not found" 404' in s_sub
+
+    api_stripped = [ln.strip() for ln in blocks["api.redeal.dev"]]
+    assert 'X-Robots-Tag "noindex, nofollow"' in api_stripped
+    assert "redir https://redeal.dev{uri} 308" in api_stripped
+    assert not any(ln.startswith(("handle ", "@v1", "@small", "log ")) for ln in api_stripped)
+
+
+def test_homepage_http_and_portal_404s(live):
+    srv, _client = live
+    h = Harness(srv.port).start()
+    try:
+        def fetch(path):
+            conn = http.client.HTTPConnection("127.0.0.1", h.port, timeout=10)
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            body = resp.read().decode("utf-8", "replace")
+            headers = {k.lower(): v for k, v in resp.getheaders()}
+            conn.close()
+            return resp.status, headers, body
+
+        st, hdrs, html = fetch("/")
+        assert st == 200
+        assert "default-src 'self'" in hdrs.get("content-security-policy", "")
+        assert "<script" not in html.lower()
+        assert "<header>" in html and "<main>" in html and "<footer" in html
+        assert 'href="/d/' not in html and 'href="/c/' not in html
+        cert_links = re.findall(r'href="(/v1/certificates/c_[0-9a-f]{64})"', html)
+        assert len(cert_links) == 7  # 1 hero secondary CTA + 6 terminal links
+        assert "uvx redeal verify cert.json" in html
+
+        for p, want_st in (("/index.html", 301), ("/d/", 404), ("/c/", 404), ("/nonexistent", 404)):
+            st_p, hdr_p, _ = fetch(p)
+            assert st_p == want_st, (p, st_p)
+            if want_st == 301:
+                assert hdr_p.get("location") == "/"
+    finally:
+        h.stop()

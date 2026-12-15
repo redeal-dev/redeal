@@ -12,10 +12,7 @@ elif [ -f Cargo.toml ] && [ -d engine/src ]; then
   cargo fmt --check || err "cargo fmt --check failed"
   cargo clippy -p engine -p server --all-targets -- -D warnings \
     || err "cargo clippy (engine/server) failed"
-  if [ -d notifier/src ]; then
-    cargo clippy -p notifier --all-targets -- -D warnings \
-      || err "cargo clippy (notifier) failed"
-  fi
+  [ -d notifier ] && err "notifier directory must remain removed" || true
 fi
 
 RUFF=""
@@ -56,23 +53,24 @@ done
 [ -d server/src ] && check_absent server/src '\.to_bytes\(' "no to_bytes (use read_into poll_frame)" || true
 [ -d engine/src ] && check_absent engine/src 'HashMap|HashSet|std::time|println!|eprintln!|print!|eprint!|dbg!' "engine bans" || true
 [ -d server/src ] && check_absent server/src 'println!|eprintln!|print!|eprint!|tracing::|dbg!' "no body/auth logging in server" || true
-[ -d notifier/src ] && check_absent notifier/src 'danger_accept_invalid_certs|tracing::|dbg!' "banned TLS/logging patterns in notifier" || true
-if [ -d mcp/redeal_mcp ]; then
-  [ -f docs/redeal.dev.pubkey ] && [ -f mcp/redeal_mcp/redeal.dev.pubkey ] \
-    && cmp -s docs/redeal.dev.pubkey mcp/redeal_mcp/redeal.dev.pubkey \
-    || err "mcp bundled pubkey missing or out of sync with docs/redeal.dev.pubkey"
+if [ -d python/redeal ]; then
+  [ -f docs/redeal.dev.pubkey ] && [ -f python/redeal/redeal.dev.pubkey ] \
+    && cmp -s docs/redeal.dev.pubkey python/redeal/redeal.dev.pubkey \
+    || err "python bundled pubkey missing or out of sync with docs/redeal.dev.pubkey"
 fi
-# unsafe-inline / external resources in HTML, CSS, JS, and Caddyfile
+[ ! -e mcp/redeal_mcp/redeal.dev.pubkey ] \
+  || err "mcp must not bundle a duplicate redeal.dev.pubkey"
+# unsafe-inline / external resources / zero JS in site and Caddyfile
 hits=$(grep -rn "unsafe-inline" site --include='*.html' 2>/dev/null || true)
 [ -n "$hits" ] && { echo "$hits" | head; err "unsafe-inline banned"; }
 hits=$(grep -rn 'unsafe-inline' Caddyfile 2>/dev/null || true)
 [ -n "$hits" ] && { echo "$hits" | head; err "unsafe-inline banned in Caddyfile"; }
-hits=$(grep -rnE 'https?://|url\(["'\'']?//' site --include='*.css' --include='*.js' 2>/dev/null | grep -v '/vendor/' || true)
-[ -n "$hits" ] && { echo "$hits" | head; err "external resources banned in site CSS/JS"; }
-hits=$(grep -rnE 'https?://|url\(["'\'']?//' site/d site/c --include='*.html' 2>/dev/null || true)
-[ -n "$hits" ] && { echo "$hits" | head; err "external URLs banned in portal HTML"; }
+hits=$(grep -rnE 'https?://|url\(["'\'']?//' site --include='*.css' 2>/dev/null || true)
+[ -n "$hits" ] && { echo "$hits" | head; err "external resources banned in site CSS"; }
 hits=$(grep -rnE '<(script|link|img|iframe|object|embed|source)[^>]+(https?:)?//|src=["'\''](https?:)?//|url\(["'\'']?(https?:)?//' site/index.html 2>/dev/null || true)
 [ -n "$hits" ] && { echo "$hits" | head; err "external resources banned in site/index.html"; }
+js_files=$(find site -name '*.js' -o -name '*.mjs' 2>/dev/null || true)
+[ -n "$js_files" ] && { echo "$js_files" | head; err "site must contain zero JS files"; }
 
 # Dependency allowlists (spec 9.4.2) + allow/forbid attrs + LOC gate.
 python3 - <<'PY' || err "allow/dependency/vendor/LOC gate failed"
@@ -115,7 +113,7 @@ def cargo_deps(path):
     return out
 
 bad = []
-for p in glob.glob('engine/src/**/*.rs', recursive=True) + glob.glob('server/src/**/*.rs', recursive=True) + glob.glob('notifier/src/**/*.rs', recursive=True):
+for p in glob.glob('engine/src/**/*.rs', recursive=True) + glob.glob('server/src/**/*.rs', recursive=True):
     with open(p, encoding='utf-8') as f:
         stripped = strip_cfg_test(f.readlines())
     joined = "".join(stripped)
@@ -126,7 +124,7 @@ for needle in ['#![forbid(unsafe_code)]', 'clippy::float_arithmetic', 'clippy::u
                'clippy::expect_used', 'clippy::panic', 'clippy::indexing_slicing']:
     if needle not in lib:
         bad.append(f"engine/src/lib.rs missing {needle}")
-for entry_rs in ('server/src/main.rs', 'notifier/src/main.rs'):
+for entry_rs in ('server/src/main.rs',):
     src_rs = open(entry_rs, encoding='utf-8').read() if os.path.exists(entry_rs) else ''
     if '#![forbid(unsafe_code)]' not in src_rs:
         bad.append(f"{entry_rs} missing #![forbid(unsafe_code)]")
@@ -139,21 +137,16 @@ try:
     want = {'engine', 'axum', 'tokio', 'rusqlite', 'aws-config', 'aws-sdk-kms', 'getrandom', 'serde', 'serde_json'}
     if srv.get('dependencies') != want: bad.append(f"server deps {srv}")
     if srv.get('dev-dependencies', set()) - {'proptest'}: bad.append(f"server dev deps {srv}")
-    ntf = cargo_deps('notifier/Cargo.toml')
-    want_ntf = {'tokio', 'rusqlite', 'reqwest', 'hickory-resolver', 'hmac', 'sha2', 'url'}
-    if ntf.get('dependencies') != want_ntf: bad.append(f"notifier deps {ntf}")
-    if ntf.get('dev-dependencies', set()) - {'serde_json'}: bad.append(f"notifier dev deps {ntf}")
 except ValueError as exc:
     bad.append(str(exc))
 srv_text = open('server/Cargo.toml', encoding='utf-8').read()
 if 'arbitrary_precision' in srv_text: bad.append("serde_json arbitrary_precision banned")
-ntf_text = open('notifier/Cargo.toml', encoding='utf-8').read()
-if '"limits"' in ntf_text: bad.append("notifier rusqlite limits feature disallowed")
+if '"limits"' in srv_text: bad.append("server rusqlite limits feature disallowed")
 m = re.search(r'tokio\s*=\s*\{[^}]*features\s*=\s*\[([^\]]*)\]', srv_text, re.S)
 feats = set(re.findall(r'"([^"]+)"', m.group(1))) if m else set()
 if feats != {'rt-multi-thread', 'macros', 'net', 'sync', 'time', 'signal'}: bad.append(f"tokio features {feats}")
 
-allowed_py = {'argparse', 'collections', 'dataclasses', 'functools', 'hashlib', 'hmac', 'itertools',
+allowed_py = {'argparse', 'collections', 'dataclasses', 'functools', 'hashlib', 'importlib', 'itertools',
               'json', 'math', 'os', 'pathlib', 'random', 're', 'secrets', 'string', 'struct',
               'sys', 'textwrap', 'time', 'traceback', 'typing', 'urllib', 'warnings',
               'cryptography', 'redeal'}
@@ -171,7 +164,7 @@ if os.path.exists('python/pyproject.toml'):
         if not d.startswith('cryptography'): bad.append(f"python dep {d}")
 
 allowed_mcp = {'__future__', 'argparse', 'concurrent', 'contextlib', 'dataclasses', 'hashlib',
-               'importlib', 'ipaddress', 'json', 'math', 'os', 'pathlib', 're', 'stat',
+               'ipaddress', 'json', 'math', 'os', 'pathlib', 're', 'stat',
                'sys', 'tempfile', 'threading', 'typing', 'urllib', 'redeal', 'redeal_mcp'}
 for p in glob.glob('mcp/redeal_mcp/**/*.py', recursive=True):
     tree = ast.parse(open(p, encoding='utf-8').read())
@@ -202,49 +195,6 @@ if bad:
     print("\n".join(bad)); sys.exit(1)
 PY
 
-if [ -d site ]; then
-  hits=$(grep -rnE 'JSON\.parse\(|\.json\s*\(|JSON\.stringify\(|innerHTML|insertAdjacentHTML|outerHTML' \
-    site --include='*.js' 2>/dev/null | grep -v '/vendor/' || true)
-  [ -n "$hits" ] && { echo "$hits" | head; err "banned JSON/DOM APIs in site JS"; }
-  python3 - <<'PY' || err "site JS line-length/semicolon check"
-import glob, re, sys
-bad = []
-for p in glob.glob('site/**/*.js', recursive=True):
-    if '/vendor/' in p: continue
-    for i, line in enumerate(open(p, encoding='utf-8'), 1):
-        s = line.rstrip('\n')
-        if len(s) > 100: bad.append(f"{p}:{i}: len {len(s)} > 100")
-        no_str = re.sub(r"'(?:\\.|[^'\\])*'", "''", s)
-        if ';' in no_str and not re.match(r'^\s*for\s*\(', no_str):
-            bad.append(f"{p}:{i}: packed semicolon")
-if bad: print("\n".join(bad[:20])); sys.exit(1)
-PY
-  python3 - <<'PY' || err "vendor integrity check"
-import glob, hashlib, os, re, sys
-bad, base = [], 'site/vendor'
-sums = os.path.join(base, 'SHA256SUMS')
-if os.path.isdir(base):
-    if not os.path.exists(sums):
-        bad.append("site/vendor/SHA256SUMS missing")
-    else:
-        listed, actual = set(), {os.path.relpath(p, base) for p in glob.glob(base + '/**/*', recursive=True) if os.path.isfile(p) and p != sums}
-        for line in open(sums, encoding='utf-8'):
-            parts = line.split()
-            if len(parts) < 2: continue
-            rel = parts[1].lstrip('*')
-            listed.add(rel)
-            path = os.path.join(base, rel)
-            if not os.path.exists(path): bad.append(f"missing {path}"); continue
-            if hashlib.sha256(open(path, 'rb').read()).hexdigest() != parts[0]: bad.append(f"hash mismatch {path}")
-        if actual != listed: bad.append(f"untracked vendor files: {sorted(actual - listed)}")
-    for p in [x for x in glob.glob('site/**/*.js', recursive=True) if '/vendor/' not in x] + glob.glob('site/vendor/**/*.js', recursive=True):
-        src = open(p, encoding='utf-8').read()
-        for spec in re.findall(r'''(?:from|import)\s*\(?\s*["']([^"']+)["']''', src):
-            if not (spec.startswith('.') or spec.startswith('/')): bad.append(f"{p}: bare specifier {spec}")
-if bad: print("\n".join(bad[:20])); sys.exit(1)
-PY
-fi
-
 python3 - <<'PY' || err "LOC ceiling exceeded"
 import glob, re, sys
 BRACE = re.compile(r'^[}\)\]]+[,;]?$')
@@ -274,15 +224,11 @@ def count_rs(paths):
     return sum(1 for p in paths for line in strip_cfg_test(open(p, encoding='utf-8').readlines()) if eff(line))
 def count_plain(paths):
     return sum(1 for p in paths for line in open(p, encoding='utf-8') if eff(line))
-def count_js(paths):
-    return sum(1 for p in paths for line in open(p, encoding='utf-8') if line.strip())
 checks = [
     ("engine/src", count_rs(sorted(glob.glob('engine/src/**/*.rs', recursive=True))), 1280),
-    ("server/src", count_rs(sorted(glob.glob('server/src/**/*.rs', recursive=True))), 2800),
-    ("notifier/src", count_rs(sorted(glob.glob('notifier/src/**/*.rs', recursive=True))), 950),
-    ("python/redeal", count_plain(sorted(glob.glob('python/redeal/**/*.py', recursive=True))), 1350),
-    ("mcp/redeal_mcp", count_plain(sorted(glob.glob('mcp/redeal_mcp/**/*.py', recursive=True))), 1250),
-    ("site custom JS", count_js([p for p in glob.glob('site/**/*.js', recursive=True) if '/vendor/' not in p]), 2800),
+    ("server/src", count_rs(sorted(glob.glob('server/src/**/*.rs', recursive=True))), 2350),
+    ("python/redeal", count_plain(sorted(glob.glob('python/redeal/**/*.py', recursive=True))), 1250),
+    ("mcp/redeal_mcp", count_plain(sorted(glob.glob('mcp/redeal_mcp/**/*.py', recursive=True))), 1200),
 ]
 bad = 0
 for name, n, ceil in checks:

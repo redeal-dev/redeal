@@ -1,4 +1,4 @@
-"""Static + proxy harness mirroring the Caddyfile for browser E2E.
+"""Static + proxy harness mirroring the Caddyfile for HTTP E2E.
 
 Serves site/ with the same strict CSP/security headers as production
 Caddy and reverse-proxies /v1/* to the backend server port, injecting
@@ -26,7 +26,6 @@ SECURITY = [
 ]
 MIME = {
     ".html": "text/html; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".json": "application/json",
     ".md": "text/markdown; charset=utf-8",
@@ -84,10 +83,6 @@ def make_handler(backend_port):
             candidates = []
             if path in ("/", ""):
                 candidates = [os.path.join(SITE, "index.html")]
-            elif path.startswith("/d/") and not path.endswith((".js", ".css")):
-                candidates = [os.path.join(SITE, "d", "index.html")]
-            elif path.startswith("/c/") and not path.endswith((".js", ".css")):
-                candidates = [os.path.join(SITE, "c", "index.html")]
             else:
                 rel = path.lstrip("/")
                 candidates = [os.path.join(SITE, rel)]
@@ -99,11 +94,6 @@ def make_handler(backend_port):
 
         def _serve_static(self, head_only=False):
             path_only = self.path.split("?", 1)[0].split("#", 1)[0]
-            if path_only in ("/d", "/c"):
-                self._send_headers(
-                    301, "text/plain; charset=utf-8", 0,
-                    [("Location", f"{path_only}/")])
-                return
             if path_only == "/index.html":
                 self._send_headers(
                     301, "text/plain; charset=utf-8", 0,
@@ -121,15 +111,9 @@ def make_handler(backend_port):
             ext = os.path.splitext(path)[1]
             with open(path, "rb") as fh:
                 data = fh.read()
-            extra = (
-                [("X-Robots-Tag", "noindex, nofollow")]
-                if path_only.startswith(("/d/", "/c/"))
-                and not path_only.endswith((".js", ".css"))
-                else ()
-            )
             self._send_headers(
                 200, MIME.get(ext, "application/octet-stream"),
-                len(data), extra)
+                len(data))
             if not head_only:
                 self.wfile.write(data)
 

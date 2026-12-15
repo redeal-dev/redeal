@@ -74,9 +74,9 @@ jobs:
 
           with open("docs/redeal.dev.pubkey", "rb") as fh:
               docs_pk = fh.read()
-          with open("mcp/redeal_mcp/redeal.dev.pubkey", "rb") as fh:
-              mcp_pk = fh.read()
-          assert docs_pk == mcp_pk, "mcp/redeal_mcp/redeal.dev.pubkey differs from docs/redeal.dev.pubkey"
+          with open("python/redeal/redeal.dev.pubkey", "rb") as fh:
+              py_pk = fh.read()
+          assert docs_pk == py_pk, "python/redeal/redeal.dev.pubkey differs from docs/redeal.dev.pubkey"
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"version={ver}\n")
@@ -165,8 +165,8 @@ jobs:
                   ]
                   assert not bad_pax, f"residual pax_headers on {m.name!r}: {bad_pax}"
                   sdist_names.append(m.name)
-          assert any(n.endswith("/redeal_mcp/redeal.dev.pubkey") for n in sdist_names), (
-              "missing redeal_mcp/redeal.dev.pubkey in sdist"
+          assert not any("redeal.dev.pubkey" in n for n in sdist_names), (
+              "unexpected duplicate pubkey in sdist"
           )
           assert any(n.endswith("/LICENSE") for n in sdist_names), "missing LICENSE in sdist"
 
@@ -178,7 +178,7 @@ jobs:
                   parts = check_safe_rel(info.filename, ban_tests=True)
                   assert parts[0] in allowed_top, f"unexpected wheel entry: {info.filename!r}"
                   wnames.add(info.filename)
-          assert "redeal_mcp/redeal.dev.pubkey" in wnames, "missing bundled pubkey in wheel"
+          assert "redeal_mcp/redeal.dev.pubkey" not in wnames, "unexpected duplicate pubkey in wheel"
           assert f"redeal_mcp-{ver}.dist-info/licenses/LICENSE" in wnames, "missing LICENSE in wheel"
 
           def sha256_file(path):
