@@ -648,6 +648,7 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
                 losing_bids.append(am.compute_local_bid(b, task, in_rate, out_rate))
 
     seen_auth = []
+    seen_effort = []
 
     class MockOpenAIHandler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -657,6 +658,7 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
             seen_auth.append(self.headers.get("Authorization"))
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length).decode("utf-8"))
+            seen_effort.append(body.get("reasoning_effort"))
             user_text = body["messages"][-1]["content"]
             if "Task: Incident log triage" in user_text:
                 ans = json.dumps(am.TASKS[0].expected)
@@ -670,8 +672,9 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
                     "rejected_items": [],
                 })
             in_tok = 350 if len(user_text) < 4000 else 3500
+            content = f"```json\n{ans}\n```\n\n**Reasoning:** concise check."
             payload = json.dumps({
-                "choices": [{"message": {"content": f"```json\n{ans}\n```"}}],
+                "choices": [{"message": {"content": content}}],
                 "usage": {"prompt_tokens": in_tok, "completion_tokens": 55},
             }).encode("utf-8")
             self.send_response(200)
@@ -690,6 +693,8 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
             [
                 "--provider", "openai-compat",
                 "--llm-base-url", llm_url,
+                "--reasoning-effort", "none",
+                "--llm-timeout", "90",
                 "--base-url", srv.base,
                 "--pubkey-file", str(raw_pk_path),
                 "--compare-stock",
@@ -702,13 +707,26 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
 
     assert proc.returncode == 0, proc.stderr + proc.stdout
     assert len(seen_auth) == 6 and all(h is None for h in seen_auth)
+    assert seen_effort == ["none"] * 6
     assert "sk-should-not-leak" not in proc.stdout + proc.stderr
     assert "[MOCK LLM]" not in proc.stdout
     assert "[stock benchmark]" in proc.stdout
     assert "executed  PASS" in proc.stdout and "executed  FAIL" in proc.stdout
-    assert "Buyer paid $0.000310 (310 MICRO_USD) (awarded $0.000483)" in proc.stdout
-    assert "stock baseline: $0.001674 (81% saved vs stock; passed 2/3 vs 2/3)" in proc.stdout
-    assert "-$0.000022" in proc.stdout and "+$0.000074" in proc.stdout
+    p1 = am.compute_local_bid("builder_extract", am.TASKS[0], in_rate, out_rate)
+    p2 = am.compute_local_bid("builder_audit", am.TASKS[1], in_rate, out_rate)
+    p3 = am.compute_local_bid("builder_extract", am.TASKS[2], in_rate, out_rate)
+    exec_cost = am.compute_cost_micro_usd(350, 55, in_rate, out_rate)
+    stock_cost = am.compute_cost_micro_usd(3500, 55, in_rate, out_rate) * 3
+    paid = p1 + p2
+    awarded = p1 + p2 + p3
+    pct = ((stock_cost - paid) * 100) // stock_cost
+    assert f"Buyer paid {am.fmt_cost_pair(paid)} (awarded {am.fmt_micro_usd(awarded)})" in proc.stdout
+    assert (
+        f"stock baseline: {am.fmt_micro_usd(stock_cost)} ({pct}% saved vs stock; "
+        "passed 2/3 vs 2/3)"
+    ) in proc.stdout
+    assert am.fmt_micro_usd(p1 - 2 * exec_cost, signed=True) in proc.stdout
+    assert am.fmt_micro_usd(p2 - exec_cost, signed=True) in proc.stdout
     for line in proc.stdout.splitlines():
         if not line.startswith("cert: "):
             assert len(line) <= 92, f"line > 92 chars ({len(line)}): {line!r}"
@@ -853,6 +871,16 @@ def test_agent_market_offline_and_http_hardening(tmp_path, monkeypatch, capsys):
          None, os.strerror(errno.ELOOP)),
         (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
           "--timeout", "0"], None, "--timeout"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--llm-timeout", "0"], None, "--llm-timeout"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--llm-timeout", "NaN"], None, "--llm-timeout"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--provider", "mock", "--reasoning-effort", "none"],
+         None, "--reasoning-effort"),
+        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+          "--provider", "anthropic", "--reasoning-effort", "none"],
+         {"LLM_API_KEY": "sk-test"}, "--reasoning-effort"),
         (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
           "--provider", "mock", "--llm-base-url", "http://127.0.0.1:1/v1"],
          None, "--llm-base-url"),

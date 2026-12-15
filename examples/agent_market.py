@@ -268,7 +268,10 @@ TASKS = (
         domain="extract",
         instruction=(
             "Reconcile the PO, invoice, contract variance clause, and vendor "
-            "email notes using integer cents. Return JSON only."
+            "email notes using integer cents. Use exact snake_case item names "
+            "from the invoice (`expedited_freight`, `rush_handling_surcharge`) "
+            "in `approved_exception_items` and `rejected_items` (exclude "
+            "line_a). Return JSON only."
         ),
         schema_hint=(
             '{"approved_total_cents": int, "disputed_deduction_cents": int, '
@@ -624,22 +627,25 @@ def preprocess_audit(task: TaskSpec) -> str:
 def builder_prompts(builder: str, task: TaskSpec) -> tuple[str, str]:
     if builder == "builder_stock":
         system = (
-            "You are an accurate engineering assistant. Return valid JSON only "
-            "matching the requested schema, with no extra prose."
+            "You are an accurate engineering assistant. Output one JSON object "
+            "only matching the requested schema; no markdown tables or trailing "
+            "explanations."
         )
         payload = task.raw_payload
     elif builder == "builder_extract":
         system = (
-            "You are a concise operations and finance analyst. Return valid JSON "
-            "only matching the exact schema."
+            "You are a concise operations and finance analyst. Output one JSON "
+            "object only matching the exact schema; no markdown tables or "
+            "trailing explanations."
         )
         payload = (
             preprocess_extract(task) if task.domain == "extract" else task.raw_payload
         )
     else:
         system = (
-            "You are a concise security compliance auditor. Return valid JSON "
-            "only matching the exact schema."
+            "You are a concise security compliance auditor. Output one JSON "
+            "object only matching the exact schema; no markdown tables or "
+            "trailing explanations."
         )
         payload = preprocess_audit(task) if task.domain == "audit" else task.raw_payload
     user = (
@@ -726,18 +732,21 @@ def compute_terms_hash(task: TaskSpec, bound: int) -> str:
 
 def strip_single_fence(text: str) -> str:
     s = text.strip()
-    if s.startswith("```") and s.endswith("```"):
-        inner = s[3:-3]
-        if "\n" in inner:
-            first, rest = inner.split("\n", 1)
-            if first.strip() in ("", "json", "JSON"):
-                return rest.strip()
-        else:
-            stripped = inner.lstrip()
-            if stripped.startswith(("json ", "JSON ")):
-                return stripped[5:].strip()
-            return stripped.strip()
-    return s
+    if not s.startswith("```"):
+        return s
+    end = s.find("```", 3)
+    if end == -1:
+        return s
+    inner = s[3:end]
+    if "\n" in inner:
+        first, rest = inner.split("\n", 1)
+        if first.strip() in ("", "json", "JSON"):
+            return rest.strip()
+        return inner.strip()
+    stripped = inner.lstrip()
+    if stripped.startswith(("json ", "JSON ")):
+        return stripped[5:].strip()
+    return stripped.strip()
 
 
 def parse_llm_json_output(raw_text: str) -> dict:
@@ -755,6 +764,8 @@ def call_llm(
     api_key: str | None,
     system_prompt: str,
     user_prompt: str,
+    llm_timeout_s: float = LLM_TIMEOUT_S,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, int, int]:
     if provider == "mock":
         in_tok = estimate_tokens(system_prompt, user_prompt)
@@ -765,17 +776,18 @@ def call_llm(
         raise ValueError("unknown task prompt in mock mode")
 
     if provider == "openai-compat":
-        body = json.dumps(
-            {
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "max_tokens": LLM_MAX_TOKENS,
-                "temperature": 0,
-            }
-        ).encode("utf-8")
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "max_tokens": LLM_MAX_TOKENS,
+            "temperature": 0,
+        }
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
+        body = json.dumps(payload).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if api_key is not None:
             headers["Authorization"] = f"Bearer {api_key}"
@@ -799,7 +811,7 @@ def call_llm(
     req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
     opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
-        with opener.open(req, timeout=LLM_TIMEOUT_S) as resp:
+        with opener.open(req, timeout=llm_timeout_s) as resp:
             raw = resp.read(MAX_LLM_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as exc:
         with exc:
@@ -1039,8 +1051,14 @@ def _style(text: str, code: str, use_color: bool) -> str:
 def run(args: argparse.Namespace) -> int:
     if not (math.isfinite(args.timeout) and args.timeout > 0):
         raise ValueError("--timeout must be finite and > 0")
+    if not (math.isfinite(args.llm_timeout) and args.llm_timeout > 0):
+        raise ValueError("--llm-timeout must be finite and > 0")
     base_url, parsed, is_loopback, is_prod_redeal = parse_base_url(args.base_url)
     provider = args.provider
+    if args.reasoning_effort is not None and provider != "openai-compat":
+        raise ValueError(
+            "--reasoning-effort is only supported with --provider openai-compat"
+        )
     model = args.model or DEFAULT_MODELS[provider]
     endpoint, llm_parsed_info, llm_is_loopback = parse_llm_base_url(
         args.llm_base_url, provider
@@ -1150,7 +1168,14 @@ def run(args: argparse.Namespace) -> int:
 
         sys_p, usr_p = builder_prompts(winner, task)
         raw_out, in_tok, out_tok = call_llm(
-            provider, model, endpoint, api_key, sys_p, usr_p
+            provider,
+            model,
+            endpoint,
+            api_key,
+            sys_p,
+            usr_p,
+            llm_timeout_s=args.llm_timeout,
+            reasoning_effort=args.reasoning_effort,
         )
         exec_cost = compute_cost_micro_usd(in_tok, out_tok, in_rate, out_rate)
         passed = verify_task_answer(task, raw_out)
@@ -1169,7 +1194,14 @@ def run(args: argparse.Namespace) -> int:
         if args.compare_stock:
             st_sys, st_usr = builder_prompts("builder_stock", task)
             st_out, st_in, st_out_tok = call_llm(
-                provider, model, endpoint, api_key, st_sys, st_usr
+                provider,
+                model,
+                endpoint,
+                api_key,
+                st_sys,
+                st_usr,
+                llm_timeout_s=args.llm_timeout,
+                reasoning_effort=args.reasoning_effort,
             )
             st_cost = compute_cost_micro_usd(st_in, st_out_tok, in_rate, out_rate)
             st_pass = verify_task_answer(task, st_out)
@@ -1246,6 +1278,18 @@ def main(argv: list[str] | None = None) -> int:
         "--llm-base-url",
         default=None,
         help="OpenAI-compatible or Anthropic base URL (HTTPS, or http:// loopback)",
+    )
+    parser.add_argument(
+        "--reasoning-effort",
+        choices=("none", "low", "medium", "high"),
+        default=None,
+        help="Optional reasoning_effort sent to openai-compat endpoints",
+    )
+    parser.add_argument(
+        "--llm-timeout",
+        type=float,
+        default=float(LLM_TIMEOUT_S),
+        help=f"HTTP timeout per LLM request in seconds (default: {LLM_TIMEOUT_S})",
     )
     parser.add_argument(
         "--input-usd-per-1m",

@@ -22,7 +22,7 @@ uv run examples/blind_settle.py
 uv run examples/blind_settle.py --buyer-max 1000000 --seller-min 1100000
 ```
 
-Built-in non-thinking rates for `agent_market.py`: `gpt-4o-mini` (`$0.15`/`$0.60`), `gpt-4.1-mini` (`$0.40`/`$1.60`), `claude-haiku-4-5` (`$1.00`/`$5.00`), and `gemini-2.5-flash-lite` (`$0.10`/`$0.40`). For other models or OpenAI-compatible endpoints (OpenRouter, Gemini, local Ollama/vLLM), pass `--llm-base-url`, `--model`, `--input-usd-per-1m`, and `--output-usd-per-1m` (with `LLM_API_KEY` for remote gateways).
+Built-in non-thinking rates for `agent_market.py`: `gpt-4o-mini` (`$0.15`/`$0.60`), `gpt-4.1-mini` (`$0.40`/`$1.60`), `claude-haiku-4-5` (`$1.00`/`$5.00`), and `gemini-2.5-flash-lite` (`$0.10`/`$0.40`). For other models or OpenAI-compatible endpoints (OpenRouter, Gemini, local Ollama/vLLM), pass `--llm-base-url`, `--model`, `--input-usd-per-1m`, and `--output-usd-per-1m` (with `LLM_API_KEY` for remote gateways; local thinking models can also pass `--reasoning-effort none --llm-timeout 180`).
 
 ## Run Against a Local Dev Server
 
