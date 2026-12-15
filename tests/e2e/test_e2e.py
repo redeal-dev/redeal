@@ -4,9 +4,12 @@ Runs the real `server --dev-insecure-signer` binary (exact spawned PID is
 terminated in fixture teardown; never pkill by name).
 """
 
+import ast
 import glob
+import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -403,3 +406,153 @@ def test_cli_live_flow(live, tmp_path):
         srv.base, state)
     assert verified_status.returncode == 0, verified_status.stderr + verified_status.stdout
     assert "OK" in verified_status.stdout
+
+
+def _run_example(script, args, extra_env=None):
+    env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, "python"))
+    env.pop("REDEAL_URL", None)
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        [sys.executable, os.path.join(ROOT, "examples", script), *args],
+        check=False, capture_output=True, text=True, env=env,
+        timeout=120, cwd=ROOT,
+    )
+
+
+def _assert_no_example_leaks(proc, forbidden):
+    combined = proc.stdout + "\n" + proc.stderr
+    assert not re.search(r"(?:ct|it)_[0-9a-f]{16,}", combined)
+    assert not re.search(r"(?<![:_0-9a-f])[0-9a-f]{64}(?![0-9a-f])", combined)
+    for item in forbidden:
+        assert item not in combined, f"leaked {item!r} in output"
+
+
+def test_examples_live_flow(live, tmp_path):
+    srv, client = live
+    status = client.status()
+    dev_pk = status["current_pubkey"]
+    dev_fp = "sha256:" + hashlib.sha256(bytes.fromhex(dev_pk[8:])).hexdigest()
+    raw_pk_path = tmp_path / "dev.pubkey"
+    raw_pk_path.write_text(dev_pk + "\n")
+    status_path = tmp_path / "status.json"
+    status_path.write_text(json.dumps(status))
+    prod_pk_path = os.path.join(ROOT, "docs", "redeal.dev.pubkey")
+
+    # 1. Flagship auction.v1 with pinned raw pubkey file.
+    p1 = _run_example(
+        "rfq_auction.py",
+        ["--base-url", srv.base, "--pubkey-file", str(raw_pk_path)],
+    )
+    assert p1.returncode == 0, p1.stderr + p1.stdout
+    for needle in ("vendor_b", "$3,890.00", "389000", "3 committed",
+                   "2 qualifying", "OK", dev_fp, "/v1/certificates/c_"):
+        assert needle in p1.stdout
+    _assert_no_example_leaks(p1, ["425000", "4,250", "515000", "5,150"])
+
+    # 2. auction.v1 using --dev-fetch-pubkey and REDEAL_URL fallback.
+    p2 = _run_example(
+        "rfq_auction.py", ["--dev-fetch-pubkey"],
+        extra_env={"REDEAL_URL": srv.base},
+    )
+    assert p2.returncode == 0, p2.stderr + p2.stdout
+    assert "vendor_b" in p2.stdout and "OK" in p2.stdout
+    _assert_no_example_leaks(p2, ["425000", "4,250", "515000", "5,150"])
+
+    # 3. settle.v1 overlap (settled) with pinned raw pubkey file.
+    p3 = _run_example(
+        "blind_settle.py",
+        ["--base-url", srv.base, "--pubkey-file", str(raw_pk_path)],
+    )
+    assert p3.returncode == 0, p3.stderr + p3.stdout
+    for needle in ("settled", "$11,750.00", "1175000", "OK",
+                   dev_fp, "/v1/certificates/c_"):
+        assert needle in p3.stdout
+    _assert_no_example_leaks(p3, ["1250000", "12,500", "1100000", "11,000"])
+
+    # 4. settle.v1 non-overlapping (no_deal) with `status --json` pubkey file.
+    p4 = _run_example(
+        "blind_settle.py",
+        ["--base-url", srv.base, "--pubkey-file", str(status_path),
+         "--buyer-max", "1000000", "--seller-min", "1100000"],
+    )
+    assert p4.returncode == 0, p4.stderr + p4.stdout
+    assert "no_deal" in p4.stdout and "OK" in p4.stdout
+    _assert_no_example_leaks(p4, ["1000000", "10,000", "1100000", "11,000"])
+
+    # 5. Wrong pinned pubkey fails closed on offline ML-DSA-65 verification.
+    p5 = _run_example(
+        "rfq_auction.py",
+        ["--base-url", srv.base, "--pubkey-file", prod_pk_path],
+    )
+    assert p5.returncode != 0
+    assert "bad signature" in p5.stderr
+    _assert_no_example_leaks(
+        p5, ["425000", "4,250", "389000", "3,890", "515000", "5,150"],
+    )
+
+    # 6-12. Fast offline fail-closed validation checks (zero remote calls).
+    p6 = _run_example(
+        "rfq_auction.py",
+        ["--base-url", "https://redeal.dev", "--dev-fetch-pubkey"],
+    )
+    assert p6.returncode != 0
+
+    p7 = _run_example(
+        "rfq_auction.py",
+        ["--base-url", "http://redeal.dev", "--pubkey-file", prod_pk_path],
+    )
+    assert p7.returncode != 0
+
+    p8 = _run_example(
+        "rfq_auction.py", ["--base-url", "https://redeal.dev/v1/"],
+    )
+    assert p8.returncode != 0 and "/v1" in p8.stderr
+
+    p9 = _run_example("rfq_auction.py", ["--base-url", "http://127.0.0.1:1"])
+    assert p9.returncode != 0
+
+    p10 = _run_example(
+        "rfq_auction.py",
+        ["--base-url", "http://127.0.0.1:1",
+         "--pubkey-file", str(raw_pk_path), "--dev-fetch-pubkey"],
+    )
+    assert p10.returncode != 0
+
+    p11_bound = _run_example(
+        "blind_settle.py",
+        ["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+         "--buyer-max", "-1"],
+    )
+    assert p11_bound.returncode != 0 and "0..2^62-1" in p11_bound.stderr
+
+    p11_timeout = _run_example(
+        "blind_settle.py",
+        ["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
+         "--timeout", "0"],
+    )
+    assert p11_timeout.returncode != 0 and "--timeout" in p11_timeout.stderr
+
+    link_path = tmp_path / "link.pubkey"
+    link_path.symlink_to(raw_pk_path)
+    p12 = _run_example(
+        "rfq_auction.py",
+        ["--base-url", "http://127.0.0.1:1", "--pubkey-file", str(link_path)],
+    )
+    assert p12.returncode != 0
+
+    # AST import check: examples use stdlib + top-level public `redeal` only.
+    for name in ("rfq_auction.py", "blind_settle.py"):
+        with open(os.path.join(ROOT, "examples", name), encoding="utf-8") as fh:
+            src = fh.read()
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".")[0] in sys.stdlib_module_names
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0 and node.module
+                if node.module == "redeal":
+                    assert all(not a.name.startswith("_") for a in node.names)
+                else:
+                    assert node.module.split(".")[0] in sys.stdlib_module_names

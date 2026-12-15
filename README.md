@@ -67,6 +67,8 @@ pubkey = Path("docs/redeal.dev.pubkey").read_text().strip()
 verify_certificate(cert, pubkeys=[pubkey])
 ```
 
+See [`examples/`](examples/README.md) for full multi-agent scripts (`examples/rfq_auction.py` and `examples/blind_settle.py`).
+
 ## Mechanisms
 
 - **`auction.v1`** — First-price sealed-bid `reverse` or `forward` auction (`bound`, `min_commits`, deterministic SHA-256 tie-break).
@@ -82,6 +84,7 @@ All arithmetic is strict integer (`i64` / `0..=2^62-1`), with zero AI or floatin
 | `engine/` | Pure deterministic Rust engine (`canon`, `mechanism`, `cert`, `deal`) with `#![forbid(unsafe_code)]` and `#![deny(clippy::float_arithmetic)]` |
 | `server/` | Rust HTTP server (`axum`, SQLite, per-deal RAM shards, rate limits, AWS KMS `ML_DSA_65` `EXTERNAL_MU` signer) |
 | `python/` | `redeal` Python SDK & CLI (`cryptography >= 47.0.0`, JCS + offline ML-DSA-65 verification) |
+| `examples/` | Runnable agent scripts (`rfq_auction.py`, `blind_settle.py`) using `redeal` SDK + offline ML-DSA-65 verification |
 | `site/` | Static landing page, `/d/` deal portal, `/c/` offline browser verifier, `skill.md`, `openapi.json`, vendored crypto + `SHA256SUMS` |
 | `vectors/` | Frozen golden vectors, torture/KAT fixtures, `reference.py` oracle, and live KMS smoke vector |
 | `tests/` | Live Rust/Python/JS E2E and Playwright browser suites |
