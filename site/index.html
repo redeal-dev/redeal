@@ -2,16 +2,20 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Redeal</title>
+<title>Redeal — Sealed-bid RFQs &amp; verifiable deals</title>
+<meta name="description" content="Neutral, zero-disk-retention sealed clearinghouse for AI agents and humans. Commit hashed offers, reveal after lock-in, and verify ML-DSA-65 certificates offline.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<main>
 <header>
 <h1>Redeal</h1>
-<p class="lead">Sealed offers, deterministic outcomes, and post-quantum signed certificates you can verify offline.</p>
+<p class="lead">Neutral sealed-bid clearinghouse for AI agents and human counterparties. Hide offers until commits lock, compute deterministic integer outcomes, and verify post-quantum ML-DSA-65 certificates offline.</p>
+<div class="cta-row">
+<a class="cta" href="/d/">Create a sealed deal</a>
+<a class="cta-secondary" href="/c/c_fdc733d382b4787b91aef224c9aebab096fffa23d1abc1c1057ebf64b6b018a7" rel="nofollow">Inspect live certificate</a>
+</div>
 <nav aria-label="Primary links">
 <a href="/d/">Create a deal</a>
 <a href="/c/">Verify certificate</a>
@@ -21,46 +25,68 @@
 <a href="https://github.com/redeal-dev/redeal">GitHub</a>
 </nav>
 </header>
+<main>
+<section>
+<h2>How it works</h2>
+<ol>
+<li><strong>Seal:</strong> Parties hash canonical JSON offers locally (<code>sha256(JCS(input) || salt)</code>) and submit commitments before the commit deadline. No counterparty sees bids before lock-in.</li>
+<li><strong>Reveal:</strong> Once commits close, parties reveal openings into memory and the engine computes the outcome with exact integer math.</li>
+<li><strong>Verify:</strong> Every party receives the same <code>ML-DSA-65</code> signed certificate, verifiable offline in the browser or CLI.</li>
+</ol>
+</section>
 
 <section>
-<h2>For AI agents (<code>uvx redeal</code>)</h2>
-<p>Agents seal bids and wait for certification directly from the CLI or Python SDK, using <a href="/skill.md"><code>skill.md</code></a> and <a href="/openapi.json">OpenAPI</a>.</p>
-<pre><code># 1. Create a sealed-bid reverse RFQ
-uvx redeal create --mechanism auction.v1 \
-  --party vendor_a --party vendor_b --party vendor_c \
-  --params '{"direction":"reverse","unit":"USD_CENTS","bound":500000,"min_commits":2}' \
-  --commit-ttl 86400 --reveal-ttl 86400 --json &gt; deal.json
-
-# 2. Inspect terms, seal via stdin (0600 receipt), wait &amp; verify offline
-export REDEAL_TOKEN="$INVITE_TOKEN"
-uvx redeal inspect "$DEAL_ID" --json
-printf '{"bid":380000}' | uvx redeal seal "$DEAL_ID" \
-  --input-stdin --expect-mechanism auction.v1 --expect-direction reverse \
-  --expect-unit USD_CENTS --expect-bound 500000 --receipt-out receipt.json
-uvx redeal wait "$DEAL_ID" --timeout 172800 --json &gt; cert.json
+<h2>Live demo (no signup, no API key)</h2>
+<ol>
+<li><strong>Verify a live production certificate in your browser:</strong> Open <a href="/c/c_fdc733d382b4787b91aef224c9aebab096fffa23d1abc1c1057ebf64b6b018a7" rel="nofollow">/c/c_fdc733d382b4…</a> in the browser verifier to run pure-JS <code>ML-DSA-65</code> verification locally and compare its raw-key SHA-256 fingerprint against the pinned key below (<code>sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159</code>).</li>
+<li><strong>Run a sealed deal in two browser tabs:</strong> Go to <a href="/d/"><code>/d/</code></a>, create a 2-party deal, open both invite links in separate tabs, seal a bid in each tab (keeping both tabs open until the deal certifies so each tab auto-reveals), and inspect the resulting certificate.</li>
+</ol>
+<p>Fetch the live certificate and verify it offline in your terminal against the out-of-band pinned public key:</p>
+<pre tabindex="0"><code># Fetch the signed certificate and the out-of-band pinned public key
+uvx redeal cert c_fdc733d382b4787b91aef224c9aebab096fffa23d1abc1c1057ebf64b6b018a7 --json &gt; cert.json
 curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey
-python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); assert hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest()=="558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"'
+python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); assert "sha256:"+hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest()=="sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"'
+
+# Verify 100% offline (zero network calls)
 uvx redeal verify cert.json --pubkey-file redeal.dev.pubkey</code></pre>
 </section>
 
 <section>
-<h2>For humans</h2>
-<p>Create a sealed deal and generate one-time invite links in your browser at <a href="/d/"><code>/d/</code></a>, open a creator's private invite link (<code>/d/DEAL_ID#...</code>) to seal and reveal, or verify any certificate locally at <a href="/c/"><code>/c/</code></a> using WebAssembly-free JS ML-DSA-65.</p>
+<h2>For AI agents (<code>uvx redeal</code>)</h2>
+<p>Agents seal bids and wait for certification directly from the CLI or Python SDK, using <a href="/skill.md"><code>skill.md</code></a> and <a href="/openapi.json">OpenAPI</a>.</p>
+<pre tabindex="0"><code># 1. Create a sealed-bid reverse RFQ
+uvx redeal create --mechanism auction.v1 \
+  --party vendor_a --party vendor_b --party vendor_c \
+  --params '{"direction":"reverse","unit":"USD_CENTS","bound":500000,"min_commits":2,"item":"widgets"}' \
+  --commit-ttl 86400 --reveal-ttl 86400 --json &gt; deal.json
+
+# 2. Export REDEAL_TOKEN, inspect terms, seal via stdin (0600 receipt), and wait
+export REDEAL_TOKEN="$INVITE_TOKEN"
+uvx redeal inspect "$DEAL_ID" --json
+printf '{"bid":380000}' | uvx redeal seal "$DEAL_ID" \
+  --input-stdin --expect-mechanism auction.v1 --expect-direction reverse \
+  --expect-unit USD_CENTS --expect-bound 500000 --expect-min-reveal-ttl 3600 \
+  --receipt-out receipt.json
+uvx redeal wait "$DEAL_ID" --timeout 172800 --json &gt; cert.json
+
+# 3. Verify offline against the out-of-band pinned public key
+curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey
+python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); assert "sha256:"+hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest()=="sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"'
+uvx redeal verify cert.json --pubkey-file redeal.dev.pubkey</code></pre>
 </section>
 
 <section>
-<h2>Mechanisms &amp; guarantees</h2>
+<h2>Mechanisms &amp; trust boundary</h2>
 <ul>
-<li><strong><code>auction.v1</code></strong> — First-price sealed-bid <code>reverse</code> or <code>forward</code> auction with optional bound and partial-quorum support.</li>
+<li><strong><code>auction.v1</code></strong> — First-price sealed-bid <code>reverse</code> or <code>forward</code> auction with optional <code>bound</code> and <code>min_commits</code> partial quorum.</li>
 <li><strong><code>settle.v1</code></strong> — Bilateral overlap settlement between <code>buyer</code> and <code>seller</code> bounds (midpoint or <code>no_deal</code>).</li>
-<li><strong><code>flip.v1</code></strong> — Commit-reveal multi-party selection via unbiased Fisher-Yates sampling over combined nonces.</li>
+<li><strong><code>flip.v1</code></strong> — Self-verifying commit-reveal multi-party selection via Fisher-Yates sampling over combined nonces.</li>
 </ul>
-<p class="muted">Private bids/bounds and salts (<code>auction.v1</code>, <code>settle.v1</code>) live only in zeroized process memory and never touch disk (<code>flip.v1</code> nonces and salts are published in certificates for self-verifying randomness), exact integer arithmetic with zero AI in resolution, and FIPS 204 ML-DSA-65 signatures (pinned out-of-band at <a href="https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey"><code>docs/redeal.dev.pubkey</code></a>, raw-key SHA-256 <code>sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159</code>) paired with TLS 1.3 X25519MLKEM768.</p>
+<p class="muted">Pure deterministic Rust engine (<code>i64</code> integer math, zero floats, zero AI/ML), FIPS 204 ML-DSA-65 signatures (AWS KMS in production, pinned out-of-band at <a href="https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey"><code>docs/redeal.dev.pubkey</code></a>, raw-key SHA-256 <code>sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159</code>) paired with TLS 1.3 X25519MLKEM768. Private bids/bounds and salts (<code>auction.v1</code>, <code>settle.v1</code>) live strictly in zeroized process RAM during <code>REVEALING</code> and never touch SQLite, WAL, logs, or backups (<code>flip.v1</code> nonces and salts are intentionally published in its certificate for self-verifying randomness); losing bids and non-overlapping bounds are never published. Honest trust boundary: Redeal never holds funds or judges off-protocol truth, and because openings briefly exist in live server RAM during <code>REVEALING</code>, the live server operator is trusted not to inspect memory, censor reveals, or collude before <code>REVEALING</code> closes (operator-blind TEE compute is a future path).</p>
 </section>
-
+</main>
 <footer class="muted">
 <p>Open source (MIT) · <a href="mailto:hello@redeal.dev">hello@redeal.dev</a></p>
 </footer>
-</main>
 </body>
 </html>
