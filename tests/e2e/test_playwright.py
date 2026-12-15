@@ -613,8 +613,27 @@ def test_browser_homepage_smoke(stack):
         assert page.locator("body > footer").count() == 1
         assert page.locator("main header, main footer").count() == 0
 
+        fig = page.locator("figure.terminal")
+        assert fig.count() == 1
+        cap = fig.locator("figcaption#terminal-title.terminal-bar")
+        assert cap.count() == 1 and cap.get_attribute("aria-hidden") is None
+        term_pre = fig.locator(
+            'pre.terminal-body[tabindex="0"][role="region"][aria-labelledby="terminal-title"]'
+        )
+        assert term_pre.count() == 1
+
+        term_links = fig.locator('a.t-cert[href^="/c/c_"]')
+        assert term_links.count() == 6
+        term_cids = []
+        for i in range(term_links.count()):
+            cid = (term_links.nth(i).get_attribute("href") or "")[3:]
+            if cid not in term_cids:
+                term_cids.append(cid)
+        assert len(term_cids) == 3
+        demo_cid = term_cids[0]
+
         cert_links = page.locator('a[href^="/c/c_"]')
-        assert cert_links.count() >= 2
+        assert cert_links.count() >= 8
         cert_ids = set()
         for i in range(cert_links.count()):
             link = cert_links.nth(i)
@@ -627,25 +646,54 @@ def test_browser_homepage_smoke(stack):
             if label.startswith("/c/c_"):
                 prefix = label.removeprefix("/c/").rstrip("\u2026")
                 assert cid.startswith(prefix)
-        assert len(cert_ids) == 1
-        demo_cid = next(iter(cert_ids))
+            elif label.startswith("https://redeal.dev/c/c_"):
+                assert label == f"https://redeal.dev{href}"
+            elif label.startswith("c_"):
+                prefix = label.rstrip(".\u2026")
+                assert cid.startswith(prefix)
+        assert cert_ids == set(term_cids)
+
+        hero_href = page.locator("header .cta-secondary").get_attribute("href")
+        try_href = page.locator('main ol a[href^="/c/c_"]').first.get_attribute("href")
+        assert hero_href == f"/c/{demo_cid}"
+        assert try_href == f"/c/{demo_cid}"
 
         cli_text = "\n".join(page.locator("pre code").all_inner_texts())
         m = re.search(r"uvx redeal cert (c_[0-9a-f]{64})", cli_text)
         assert m is not None and m.group(1) == demo_cid
 
-        fps = re.findall(r"sha256:[0-9a-f]{64}", page.inner_text("body"))
-        assert len(fps) >= 4
+        body_text = page.inner_text("body")
+        fps = re.findall(r"sha256:[0-9a-f]{64}", body_text)
+        assert len(fps) >= 5
         assert all(fp == want_fp for fp in fps)
+        for bad_pat in (
+            r"(?:ct|it|d)_[0-9a-f]{64}",
+            r"(?<![A-Za-z0-9])sk-",
+            r"/Users/",
+            r"/home/",
+            r"127\.0\.0\.1",
+            r"localhost",
+            r"::1",
+            r"\x1b",
+        ):
+            assert not re.search(bad_pat, body_text), f"matched {bad_pat}"
 
         pres = page.locator("pre")
-        assert pres.count() >= 2
+        assert pres.count() >= 4
         for i in range(pres.count()):
             assert pres.nth(i).get_attribute("tabindex") == "0"
 
         page.set_viewport_size({"width": 320, "height": 800})
         assert page.evaluate(
-            "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+            """() => {
+                const fig = document.querySelector('figure.terminal');
+                const pre = document.querySelector('pre.terminal-body');
+                const rect = fig.getBoundingClientRect();
+                return document.documentElement.scrollWidth
+                    <= document.documentElement.clientWidth
+                    && rect.left >= 0 && rect.right <= 320
+                    && pre.scrollWidth > pre.clientWidth;
+            }"""
         )
 
         page.set_viewport_size({"width": 1280, "height": 800})
