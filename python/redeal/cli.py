@@ -392,7 +392,7 @@ def _cert(client, args, state_dir):
 
 
 def _pubkeys_file(path):
-    return re.findall(r"(?<![0-9a-fA-F])mldsa65:[0-9a-f]{3904}(?![0-9a-fA-F])", Path(path).read_text())
+    return list(dict.fromkeys(re.findall(r"(?<![0-9a-fA-F])mldsa65:[0-9a-f]{3904}(?![0-9a-fA-F])", Path(path).read_text())))
 
 
 def _verify(a):

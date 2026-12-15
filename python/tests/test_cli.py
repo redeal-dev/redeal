@@ -97,7 +97,7 @@ class StubClient:
         return {"version": "2.0.0", "now_utc": 1000}
 
 
-def factory_for(stub, _unused=None):
+def factory_for(stub):
     return lambda _url: stub
 
 
@@ -107,7 +107,6 @@ def pending_file(state_dir, token=IT):
 
 
 def test_create_json(capsys):
-    made = []
     stub = StubClient()
     rc = main(
         [
@@ -122,7 +121,7 @@ def test_create_json(capsys):
             '{"direction":"reverse","unit":"USD"}',
             "--json",
         ],
-        client_factory=factory_for(stub, made),
+        client_factory=factory_for(stub),
     )
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
@@ -131,9 +130,8 @@ def test_create_json(capsys):
 
 
 def test_seal_pending_0600_and_reuse(tmp_path, capsys):
-    made = []
     stub = StubClient()
-    factory = factory_for(stub, made)
+    factory = factory_for(stub)
     state = str(tmp_path / "state")
     rc = main(["seal", DEAL, "--token", IT, "--input", '{"bid":5}', "--no-expect", "--state-dir", state], client_factory=factory)
     assert rc == 0
@@ -154,14 +152,14 @@ def test_seal_overwrite_keeps_0600(tmp_path):
     state = str(tmp_path / "state")
     rc = main(
         ["seal", DEAL, "--token", IT, "--input", '{"bid":5}', "--no-expect", "--state-dir", state],
-        client_factory=factory_for(stub, []),
+        client_factory=factory_for(stub),
     )
     assert rc == 0
     path = pending_file(state)
     path.chmod(0o644)
     rc = main(
         ["seal", DEAL, "--token", IT, "--input", '{"bid":5}', "--no-expect", "--state-dir", state],
-        client_factory=factory_for(stub, []),
+        client_factory=factory_for(stub),
     )
     assert rc == 0
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -172,12 +170,12 @@ def test_seal_reuse_rechecks_expect_exit5(tmp_path):
     state = str(tmp_path / "state")
     rc = main(
         ["seal", DEAL, "--token", IT, "--input", '{"bid":5}', "--no-expect", "--state-dir", state],
-        client_factory=factory_for(stub, []),
+        client_factory=factory_for(stub),
     )
     assert rc == 0
     rc = main(
         ["seal", DEAL, "--token", IT, "--input", '{"bid":5}', "--expect-mechanism", "settle.v1", "--state-dir", state],
-        client_factory=factory_for(stub, []),
+        client_factory=factory_for(stub),
     )
     assert rc == 5
 
@@ -186,7 +184,7 @@ def test_seal_expect_mismatch_exit5(tmp_path):
     stub = StubClient()
     rc = main(
         ["seal", DEAL, "--token", IT, "--input", '{"bid":5}', "--expect-mechanism", "settle.v1", "--state-dir", str(tmp_path)],
-        client_factory=factory_for(stub, []),
+        client_factory=factory_for(stub),
     )
     assert rc == 5
 
@@ -196,7 +194,7 @@ def test_seal_input_stdin(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO('{"bid":9}'))
     rc = main(
         ["seal", DEAL, "--token", IT, "--input-stdin", "--no-expect", "--state-dir", str(tmp_path)],
-        client_factory=factory_for(stub, []),
+        client_factory=factory_for(stub),
     )
     assert rc == 0
     assert stub.last_prepare_input == {"bid": 9}
@@ -212,7 +210,7 @@ def test_seal_differing_input_committed_refused(tmp_path):
     (state / f"{DEAL}.{digest}.json").write_text(receipt.to_json())
     rc = main(
         ["seal", DEAL, "--token", IT, "--input", '{"bid":2}', "--no-expect", "--force", "--state-dir", str(state)],
-        client_factory=factory_for(stub, []),
+        client_factory=factory_for(stub),
     )
     assert rc == 1
     assert stub.commit_calls == []
@@ -222,13 +220,13 @@ def test_verify_bad_cert_exit6(tmp_path, capsys):
     cert = tmp_path / "cert.json"
     cert.write_text("{}")
     pub = "mldsa65:" + "00" * 1952
-    rc = main(["verify", str(cert), "--pubkey", pub], client_factory=factory_for(StubClient(), []))
+    rc = main(["verify", str(cert), "--pubkey", pub], client_factory=factory_for(StubClient()))
     assert rc == 6
 
 
 def test_wait_void_exit2_and_computed_exit0(tmp_path, capsys):
     stub = StubClient()
-    factory = factory_for(stub, [])
+    factory = factory_for(stub)
     stub.wait_outcome = "VOID"
     assert main(["wait", DEAL, "--token", IT, "--state-dir", str(tmp_path)], client_factory=factory) == 2
     stub.wait_outcome = "COMPUTED"
@@ -237,7 +235,7 @@ def test_wait_void_exit2_and_computed_exit0(tmp_path, capsys):
 
 def test_cli_security_and_usage_exit_codes(tmp_path):
     stub = StubClient()
-    factory = factory_for(stub, [])
+    factory = factory_for(stub)
     assert (
         main(
             ["seal", "../evil", "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", str(tmp_path)],
@@ -278,7 +276,7 @@ def test_cli_security_and_usage_exit_codes(tmp_path):
 
 def test_cli_replay_null_params_conflict_and_basic_commands(tmp_path):
     stub = StubClient()
-    factory = factory_for(stub, [])
+    factory = factory_for(stub)
     cert = tmp_path / "c.json"
     cert.write_text("{}")
     replay = tmp_path / "r.json"
@@ -315,8 +313,8 @@ def test_cli_replay_null_params_conflict_and_basic_commands(tmp_path):
 
     rfile = tmp_path / "r.json"
     rfile.write_text(SealReceipt(DEAL, 0, IT, "sha256:" + "11" * 32, {"bid": 1}, "aa" * 32).to_json())
-    assert main(["reveal", DEAL, "--token", IT, "--receipt-file", str(rfile)], client_factory=factory_for(ErrStub(), [])) == 2
-    assert main(["cert", DEAL, "--token", IT], client_factory=factory_for(ErrStub(), [])) == 3
+    assert main(["reveal", DEAL, "--token", IT, "--receipt-file", str(rfile)], client_factory=factory_for(ErrStub())) == 2
+    assert main(["cert", DEAL, "--token", IT], client_factory=factory_for(ErrStub())) == 3
     assert (
         main(["seal", DEAL, "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", ""], client_factory=factory) == 1
     )
@@ -348,11 +346,11 @@ def test_cli_replay_null_params_conflict_and_basic_commands(tmp_path):
     assert (
         main(
             ["seal", DEAL, "--token", IT, "--input", '{"bid":1}', "--no-expect", "--state-dir", str(tmp_path)],
-            client_factory=factory_for(VoidSeal(), []),
+            client_factory=factory_for(VoidSeal()),
         )
         == 2
     )
-    assert main(["wait", DEAL, "--token", IT, "--until", "REVEALING"], client_factory=factory_for(VoidSeal(), [])) == 2
+    assert main(["wait", DEAL, "--token", IT, "--until", "REVEALING"], client_factory=factory_for(VoidSeal())) == 2
 
 
 def test_redeal_token_env_var_across_commands(tmp_path, monkeypatch):
@@ -681,6 +679,65 @@ def test_create_text_no_invite_link_and_verify_bundled_vs_explicit(tmp_path, cap
     assert "VERIFY_FAIL:" in capsys.readouterr().err
     assert main(["verify", str(kms_cert), "--pubkey", ""], client_factory=factory) == 6
     assert "VERIFY_FAIL:" in capsys.readouterr().err
+
+    # Explicit --pubkey (single + repeatable rotation), --replay (valid & tampered), duplicate-key file dedup, and non-redeal.dev cert rejection under default bundled mode
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+    from redeal.jcs import jcs_bytes
+
+    sk0 = MLDSA65PrivateKey.from_seed_bytes(bytes(range(32)))
+    sk1 = MLDSA65PrivateKey.from_seed_bytes(bytes(range(1, 33)))
+    pk0 = "mldsa65:" + sk0.public_key().public_bytes_raw().hex()
+    pk1 = "mldsa65:" + sk1.public_key().public_bytes_raw().hex()
+    fp1 = "sha256:" + hashlib.sha256(bytes.fromhex(pk1[8:])).hexdigest()
+
+    vec_case = json.loads((Path(__file__).resolve().parents[2] / "vectors" / "auction_v1.json").read_text())["cases"][0]
+    unsigned = {
+        "cert_version": "2",
+        "cert_id": "c_" + "12" * 32,
+        "deal_id": vec_case["deal_id"],
+        "outcome": "COMPUTED",
+        "mechanism": "auction.v1",
+        "parties": vec_case["parties"],
+        "result": vec_case["result"],
+        "properties": vec_case["properties"],
+        "timing": {"created_at": 100, "commits_closed_at": 200, "reveals_closed_at": 300, "computed_at": 300},
+    }
+    signed_cert = dict(unsigned, signature="mldsa65:" + sk1.sign(jcs_bytes(unsigned), context=b"").hex())
+    local_cert = tmp_path / "local.cert.json"
+    local_cert.write_text(json.dumps(signed_cert))
+    salt = vec_case.get("salt", "aa" * 32)
+    reveals_ok = [{"index": i, "input": inp, "salt": salt} for i, inp in enumerate(vec_case["inputs"])]
+    replay_ok = tmp_path / "replay_ok.json"
+    replay_ok.write_text(json.dumps(reveals_ok))
+    replay_bad = tmp_path / "replay_bad.json"
+    replay_bad.write_text(json.dumps([dict(reveals_ok[0], input={"bid": reveals_ok[0]["input"]["bid"] + 1}), *reveals_ok[1:]]))
+
+    # Default bundled key rejects non-redeal.dev signer
+    assert main(["verify", str(local_cert)], client_factory=factory) == 6
+    assert "VERIFY_FAIL:" in capsys.readouterr().err
+
+    # Single + repeatable --pubkey (key rotation) + --replay + --json
+    assert main(["verify", str(local_cert), "--pubkey", pk1], client_factory=factory) == 0
+    assert capsys.readouterr().out.strip() == f"OK ({fp1})"
+    assert (
+        main(
+            ["verify", str(local_cert), "--pubkey", pk0, "--pubkey", pk1, "--replay", str(replay_ok), "--json"],
+            client_factory=factory,
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "pubkey_fingerprint": fp1, "pubkey_source": "explicit"}
+
+    # Tampered --replay rejected with exit 6
+    assert main(["verify", str(local_cert), "--pubkey", pk1, "--replay", str(replay_bad)], client_factory=factory) == 6
+    assert "VERIFY_FAIL:" in capsys.readouterr().err
+
+    # Duplicate keys in --pubkey-file deduplicate cleanly
+    dup_pk = tmp_path / "dup.pubkey"
+    dup_pk.write_text(f"{pk1}\n{pk1}\n")
+    assert main(["verify", str(local_cert), "--pubkey-file", str(dup_pk)], client_factory=factory) == 0
+    assert capsys.readouterr().out.strip() == f"OK ({fp1})"
 
 
 def test_cli_long_poll_and_version(capsys):

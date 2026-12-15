@@ -55,14 +55,12 @@ def make_handler(backend_port):
         def _proxy(self):
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else None
-            conn = http.client.HTTPConnection(
-                "127.0.0.1", backend_port, timeout=30)
+            conn = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=30)
             headers = {"X-Real-IP": "127.0.0.1"}
             for name in ("Authorization", "Content-Type"):
                 if self.headers.get(name):
                     headers[name] = self.headers[name]
-            conn.request(self.command, self.path, body=body,
-                         headers=headers)
+            conn.request(self.command, self.path, body=body, headers=headers)
             resp = conn.getresponse()
             data = resp.read()
             conn.close()
@@ -73,7 +71,9 @@ def make_handler(backend_port):
             self._send_headers(
                 resp.status,
                 resp.getheader("Content-Type") or "application/json",
-                len(data), extra)
+                len(data),
+                extra,
+            )
             self.wfile.write(data)
 
         def _static_path(self):
@@ -96,8 +96,8 @@ def make_handler(backend_port):
             path_only = self.path.split("?", 1)[0].split("#", 1)[0]
             if path_only == "/index.html":
                 self._send_headers(
-                    301, "text/plain; charset=utf-8", 0,
-                    [("Location", "/")])
+                    301, "text/plain; charset=utf-8", 0, [("Location", "/")]
+                )
                 return
             if self.path.startswith("/v1/"):
                 self._proxy()
@@ -112,8 +112,8 @@ def make_handler(backend_port):
             with open(path, "rb") as fh:
                 data = fh.read()
             self._send_headers(
-                200, MIME.get(ext, "application/octet-stream"),
-                len(data))
+                200, MIME.get(ext, "application/octet-stream"), len(data)
+            )
             if not head_only:
                 self.wfile.write(data)
 
@@ -124,20 +124,16 @@ def make_handler(backend_port):
             self._serve_static(head_only=True)
 
         do_POST = _proxy
-        do_PUT = _proxy
-        do_DELETE = _proxy
 
     return Handler
 
 
 class Harness:
     def __init__(self, backend_port):
-        self.server = ThreadingHTTPServer(
-            ("127.0.0.1", 0), make_handler(backend_port))
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(backend_port))
         self.port = self.server.server_address[1]
         self.base = f"http://127.0.0.1:{self.port}"
-        self.thread = threading.Thread(
-            target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def start(self):
         self.thread.start()

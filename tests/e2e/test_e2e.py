@@ -58,9 +58,17 @@ class LiveServer:
     def start(self):
         env = dict(os.environ, REDEAL_DEV_SEED_HEX=SEED_HEX)
         self.proc = subprocess.Popen(
-            [SERVER_BIN, "--dev-insecure-signer", "--db", self.db_path,
-             "--bind", f"127.0.0.1:{self.port}"],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            [
+                SERVER_BIN,
+                "--dev-insecure-signer",
+                "--db",
+                self.db_path,
+                "--bind",
+                f"127.0.0.1:{self.port}",
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         client = RedealClient(self.base)
         deadline = time.time() + 15
@@ -99,86 +107,141 @@ def pubkeys(client):
 
 def run_auction(client, params, labels, bids, expect):
     parties = [{"label": x} for x in labels]
-    deal = client.create_deal(
-        "auction.v1", parties, params, 300, 300)
+    deal = client.create_deal("auction.v1", parties, params, 300, 300)
     receipts = []
     inputs = [{"bid": b} for b in bids]
     for i, party in enumerate(deal.parties):
-        receipts.append(client.seal(
-            deal.deal_id, party.invite_token, inputs[i], expect=expect))
+        receipts.append(
+            client.seal(deal.deal_id, party.invite_token, inputs[i], expect=expect)
+        )
     for party in deal.parties[:-1]:
         r = receipts[party.index]
         client.reveal(deal.deal_id, party.invite_token, r.input, r.salt)
     last = deal.parties[-1]
     cert = client.wait_certificate(
-        deal.deal_id, last.invite_token, receipt=receipts[last.index],
-        timeout_s=30)
+        deal.deal_id, last.invite_token, receipt=receipts[last.index], timeout_s=30
+    )
     return deal, receipts, cert
 
 
 def test_auction_full_flow(live):
     _srv, client = live
-    expect = {"mechanism": "auction.v1", "direction": "reverse",
-              "unit": "USD_CENTS", "bound": 500000}
+    expect = {
+        "mechanism": "auction.v1",
+        "direction": "reverse",
+        "unit": "USD_CENTS",
+        "bound": 500000,
+    }
     _deal, receipts, cert = run_auction(
         client,
         {"direction": "reverse", "unit": "USD_CENTS", "bound": 500000},
         ["vendor_a", "vendor_b", "vendor_c"],
-        [420000, 380000, 450000], expect)
+        [420000, 380000, 450000],
+        expect,
+    )
     assert cert["outcome"] == "COMPUTED"
     assert cert["result"]["winner"] == "vendor_b"
     assert cert["result"]["price"] == 380000
-    assert verify_certificate(cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]) is True
+    assert (
+        verify_certificate(
+            cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]
+        )
+        is True
+    )
 
 
 def test_auction_tie_no_award_max(live):
     _srv, client = live
     _d, receipts, cert = run_auction(
-        client, {"direction": "reverse", "unit": "USD"},
-        ["a", "b", "c"], [100, 100, 150],
-        {"mechanism": "auction.v1", "direction": "reverse",
-         "unit": "USD", "bound": None})
+        client,
+        {"direction": "reverse", "unit": "USD"},
+        ["a", "b", "c"],
+        [100, 100, 150],
+        {
+            "mechanism": "auction.v1",
+            "direction": "reverse",
+            "unit": "USD",
+            "bound": None,
+        },
+    )
     assert cert["result"]["winner"] in ("a", "b")
-    assert verify_certificate(cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]) is True
+    assert (
+        verify_certificate(
+            cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]
+        )
+        is True
+    )
 
     _d, receipts, cert = run_auction(
         client,
         {"direction": "reverse", "unit": "USD_CENTS", "bound": 100},
-        ["a", "b"], [200, 300],
-        {"mechanism": "auction.v1", "direction": "reverse",
-         "unit": "USD_CENTS", "bound": 100})
+        ["a", "b"],
+        [200, 300],
+        {
+            "mechanism": "auction.v1",
+            "direction": "reverse",
+            "unit": "USD_CENTS",
+            "bound": 100,
+        },
+    )
     assert cert["result"]["outcome"] == "no_award"
     assert cert["result"]["winner"] is None
-    assert verify_certificate(cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]) is True
+    assert (
+        verify_certificate(
+            cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]
+        )
+        is True
+    )
 
     _d, receipts, cert = run_auction(
-        client, {"direction": "forward", "unit": "USD_CENTS"},
-        ["a", "b"], [2**62 - 1, 5],
-        {"mechanism": "auction.v1", "direction": "forward",
-         "unit": "USD_CENTS", "bound": None})
+        client,
+        {"direction": "forward", "unit": "USD_CENTS"},
+        ["a", "b"],
+        [2**62 - 1, 5],
+        {
+            "mechanism": "auction.v1",
+            "direction": "forward",
+            "unit": "USD_CENTS",
+            "bound": None,
+        },
+    )
     assert cert["result"]["winner"] == "a"
     assert cert["result"]["price"] == 2**62 - 1
-    assert verify_certificate(cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]) is True
+    assert (
+        verify_certificate(
+            cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]
+        )
+        is True
+    )
 
 
 def run_settle(client, buyer, seller):
     deal = client.create_deal(
         "settle.v1",
-        [{"label": "buyer_co", "role": "buyer"},
-         {"label": "seller_co", "role": "seller"}],
-        {"unit": "USD_CENTS"}, 300, 300)
+        [
+            {"label": "buyer_co", "role": "buyer"},
+            {"label": "seller_co", "role": "seller"},
+        ],
+        {"unit": "USD_CENTS"},
+        300,
+        300,
+    )
     receipts = []
     for i, party in enumerate(deal.parties):
         bound = buyer if i == 0 else seller
-        receipts.append(client.seal(
-            deal.deal_id, party.invite_token, {"bound": bound},
-            expect={"mechanism": "settle.v1", "unit": "USD_CENTS"}))
+        receipts.append(
+            client.seal(
+                deal.deal_id,
+                party.invite_token,
+                {"bound": bound},
+                expect={"mechanism": "settle.v1", "unit": "USD_CENTS"},
+            )
+        )
     r0 = receipts[0]
-    client.reveal(deal.deal_id, deal.parties[0].invite_token,
-                  r0.input, r0.salt)
+    client.reveal(deal.deal_id, deal.parties[0].invite_token, r0.input, r0.salt)
     cert = client.wait_certificate(
-        deal.deal_id, deal.parties[1].invite_token,
-        receipt=receipts[1], timeout_s=30)
+        deal.deal_id, deal.parties[1].invite_token, receipt=receipts[1], timeout_s=30
+    )
     return receipts, cert
 
 
@@ -188,45 +251,71 @@ def test_settle_odd_and_no_deal(live):
     assert cert["result"]["outcome"] == "settled"
     # (1001+600)//2 = 800, plus odd-round bit in {0,1}
     assert cert["result"]["price"] in (800, 801)
-    assert verify_certificate(cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]) is True
+    assert (
+        verify_certificate(
+            cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]
+        )
+        is True
+    )
     receipts, cert = run_settle(client, 400, 600)
     assert cert["result"]["outcome"] == "no_deal"
     assert cert["result"]["price"] is None
-    assert verify_certificate(cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]) is True
+    assert (
+        verify_certificate(
+            cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]
+        )
+        is True
+    )
 
 
 def test_flip_auto_nonce_replay(live):
     _srv, client = live
     deal = client.create_deal(
-        "flip.v1", [{"label": "alice"}, {"label": "bob"}], {}, 300, 300)
+        "flip.v1", [{"label": "alice"}, {"label": "bob"}], {}, 300, 300
+    )
     receipts = []
     for party in deal.parties:
-        receipts.append(client.seal(
-            deal.deal_id, party.invite_token, None,
-            expect={"mechanism": "flip.v1"}))
+        receipts.append(
+            client.seal(
+                deal.deal_id, party.invite_token, None, expect={"mechanism": "flip.v1"}
+            )
+        )
     r0 = receipts[0]
-    client.reveal(deal.deal_id, deal.parties[0].invite_token,
-                  r0.input, r0.salt)
+    client.reveal(deal.deal_id, deal.parties[0].invite_token, r0.input, r0.salt)
     cert = client.wait_certificate(
-        deal.deal_id, deal.parties[1].invite_token,
-        receipt=receipts[1], timeout_s=30)
+        deal.deal_id, deal.parties[1].invite_token, receipt=receipts[1], timeout_s=30
+    )
     assert cert["result"]["winner"] in ("alice", "bob")
-    assert verify_certificate(cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]) is True
+    assert (
+        verify_certificate(
+            cert, pubkeys=pubkeys(client), reveals=[r.to_reveal() for r in receipts]
+        )
+        is True
+    )
 
 
 def test_restart_mid_revealing_recovers(live, tmp_path):
     srv, client = live
     deal = client.create_deal(
-        "auction.v1", [{"label": "a"}, {"label": "b"}],
-        {"direction": "reverse", "unit": "USD"}, 300, 300)
-    expect = {"mechanism": "auction.v1", "direction": "reverse",
-              "unit": "USD", "bound": None}
-    r0 = client.seal(deal.deal_id, deal.parties[0].invite_token,
-                     {"bid": 10}, expect=expect)
-    r1 = client.seal(deal.deal_id, deal.parties[1].invite_token,
-                     {"bid": 20}, expect=expect)
-    client.reveal(deal.deal_id, deal.parties[0].invite_token,
-                  r0.input, r0.salt)
+        "auction.v1",
+        [{"label": "a"}, {"label": "b"}],
+        {"direction": "reverse", "unit": "USD"},
+        300,
+        300,
+    )
+    expect = {
+        "mechanism": "auction.v1",
+        "direction": "reverse",
+        "unit": "USD",
+        "bound": None,
+    }
+    r0 = client.seal(
+        deal.deal_id, deal.parties[0].invite_token, {"bid": 10}, expect=expect
+    )
+    r1 = client.seal(
+        deal.deal_id, deal.parties[1].invite_token, {"bid": 20}, expect=expect
+    )
+    client.reveal(deal.deal_id, deal.parties[0].invite_token, r0.input, r0.salt)
     mid = client.get_deal(deal.deal_id, deal.creator_token)
     assert mid.state == "REVEALING"
     port = srv.port
@@ -238,15 +327,13 @@ def test_restart_mid_revealing_recovers(live, tmp_path):
         assert after.state == "REVEALING"
         assert after.parties[0].revealed is False  # RAM wiped
         # Party 0 re-reveals from its retained receipt, then party 1 waits.
-        client2.reveal(deal.deal_id, deal.parties[0].invite_token,
-                       r0.input, r0.salt)
+        client2.reveal(deal.deal_id, deal.parties[0].invite_token, r0.input, r0.salt)
         cert = client2.wait_certificate(
-            deal.deal_id, deal.parties[1].invite_token, receipt=r1,
-            timeout_s=30)
+            deal.deal_id, deal.parties[1].invite_token, receipt=r1, timeout_s=30
+        )
         assert cert["outcome"] == "COMPUTED"
         assert cert["result"]["winner"] == "a"
-        assert verify_certificate(
-            cert, pubkeys=pubkeys(client2)) is True
+        assert verify_certificate(cert, pubkeys=pubkeys(client2)) is True
     finally:
         srv2.stop()
 
@@ -264,36 +351,49 @@ def wait_state(client, deal_id, token, states, timeout_s=90):
 def test_expired_without_commits(live):
     _srv, client = live
     deal = client.create_deal(
-        "auction.v1", [{"label": "a"}, {"label": "b"}],
-        {"direction": "reverse", "unit": "USD"}, 10, 30)
-    final = wait_state(client, deal.deal_id, deal.creator_token,
-                       {"EXPIRED"}, timeout_s=40)
+        "auction.v1",
+        [{"label": "a"}, {"label": "b"}],
+        {"direction": "reverse", "unit": "USD"},
+        10,
+        30,
+    )
+    final = wait_state(
+        client, deal.deal_id, deal.creator_token, {"EXPIRED"}, timeout_s=40
+    )
     assert final.state == "EXPIRED"
     with pytest.raises(DealExpiredError):
         client.wait_certificate(
-            deal.deal_id, deal.creator_token, auto_reveal=False,
-            timeout_s=20)
+            deal.deal_id, deal.creator_token, auto_reveal=False, timeout_s=20
+        )
 
 
 def test_void_on_flaker_after_reveal_deadline(live):
     _srv, client = live
     deal = client.create_deal(
-        "auction.v1", [{"label": "a"}, {"label": "b"}],
-        {"direction": "reverse", "unit": "USD"}, 10, 30)
-    expect = {"mechanism": "auction.v1", "direction": "reverse",
-              "unit": "USD", "bound": None}
-    r0 = client.seal(deal.deal_id, deal.parties[0].invite_token,
-                     {"bid": 10}, expect=expect)
-    client.seal(deal.deal_id, deal.parties[1].invite_token,
-                {"bid": 20}, expect=expect)
-    client.reveal(deal.deal_id, deal.parties[0].invite_token,
-                  r0.input, r0.salt)
-    final = wait_state(client, deal.deal_id, deal.creator_token,
-                       {"VOID"}, timeout_s=120)
+        "auction.v1",
+        [{"label": "a"}, {"label": "b"}],
+        {"direction": "reverse", "unit": "USD"},
+        10,
+        30,
+    )
+    expect = {
+        "mechanism": "auction.v1",
+        "direction": "reverse",
+        "unit": "USD",
+        "bound": None,
+    }
+    r0 = client.seal(
+        deal.deal_id, deal.parties[0].invite_token, {"bid": 10}, expect=expect
+    )
+    client.seal(deal.deal_id, deal.parties[1].invite_token, {"bid": 20}, expect=expect)
+    client.reveal(deal.deal_id, deal.parties[0].invite_token, r0.input, r0.salt)
+    final = wait_state(
+        client, deal.deal_id, deal.creator_token, {"VOID"}, timeout_s=120
+    )
     assert final.state == "VOID"
     cert = client.wait_certificate(
-        deal.deal_id, deal.creator_token, auto_reveal=False,
-        timeout_s=30)
+        deal.deal_id, deal.creator_token, auto_reveal=False, timeout_s=30
+    )
     assert cert["outcome"] == "VOID"
     assert cert["result"] is None
     flakers = [f["index"] for f in cert["void_flakers"]]
@@ -302,18 +402,41 @@ def test_void_on_flaker_after_reveal_deadline(live):
     assert verify_commitments(cert, [r0.to_reveal()], pubkeys=pubkeys(client)) is True
 
     # Cancel flow triggers DealCancelledError.
-    cd = client.create_deal("auction.v1", [{"label": "a"}, {"label": "b"}], {"direction": "reverse", "unit": "USD"}, 300, 300)
+    cd = client.create_deal(
+        "auction.v1",
+        [{"label": "a"}, {"label": "b"}],
+        {"direction": "reverse", "unit": "USD"},
+        300,
+        300,
+    )
     assert client.cancel_deal(cd.deal_id, cd.creator_token)["state"] == "CANCELLED"
     with pytest.raises(DealCancelledError):
-        client.wait_certificate(cd.deal_id, cd.creator_token, auto_reveal=False, timeout_s=5)
+        client.wait_certificate(
+            cd.deal_id, cd.creator_token, auto_reveal=False, timeout_s=5
+        )
 
 
 def cli_run(args, base, state_dir, stdin=None):
     env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, "python"))
-    cmd = [sys.executable, "-m", "redeal", "--base-url", base,
-           "--state-dir", str(state_dir)] + args
-    out = subprocess.run(cmd, check=False, capture_output=True, text=True,
-                         input=stdin, env=env, timeout=60, cwd=ROOT)
+    cmd = [
+        sys.executable,
+        "-m",
+        "redeal",
+        "--base-url",
+        base,
+        "--state-dir",
+        str(state_dir),
+    ] + args
+    out = subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        text=True,
+        input=stdin,
+        env=env,
+        timeout=60,
+        cwd=ROOT,
+    )
     return out
 
 
@@ -321,11 +444,25 @@ def test_cli_live_flow(live, tmp_path):
     srv, client = live
     state = tmp_path / "state"
     created = cli_run(
-        ["create", "--json", "--mechanism", "auction.v1",
-         "--party", "a", "--party", "b",
-         "--params", '{"direction":"reverse","unit":"USD"}',
-         "--commit-ttl", "300", "--reveal-ttl", "300"],
-        srv.base, state)
+        [
+            "create",
+            "--json",
+            "--mechanism",
+            "auction.v1",
+            "--party",
+            "a",
+            "--party",
+            "b",
+            "--params",
+            '{"direction":"reverse","unit":"USD"}',
+            "--commit-ttl",
+            "300",
+            "--reveal-ttl",
+            "300",
+        ],
+        srv.base,
+        state,
+    )
     assert created.returncode == 0, created.stderr
     data = json.loads(created.stdout)
     deal_id = data["deal_id"]
@@ -334,22 +471,46 @@ def test_cli_live_flow(live, tmp_path):
     for i, token in enumerate(tokens):
         receipt_path = tmp_path / f"receipt{i}.json"
         sealed = cli_run(
-            ["seal", deal_id, "--token", token, "--input-stdin",
-             "--no-expect", "--receipt-out", str(receipt_path)],
-            srv.base, state, stdin=json.dumps({"bid": 30 - i * 10}))
+            [
+                "seal",
+                deal_id,
+                "--token",
+                token,
+                "--input-stdin",
+                "--no-expect",
+                "--receipt-out",
+                str(receipt_path),
+            ],
+            srv.base,
+            state,
+            stdin=json.dumps({"bid": 30 - i * 10}),
+        )
         assert sealed.returncode == 0, sealed.stderr
         receipts.append(receipt_path)
     revealed0 = cli_run(
-        ["reveal", deal_id, "--token", tokens[0],
-         "--receipt-file", str(receipts[0])], srv.base, state)
+        ["reveal", deal_id, "--token", tokens[0], "--receipt-file", str(receipts[0])],
+        srv.base,
+        state,
+    )
     assert revealed0.returncode == 0, revealed0.stderr
     waited = cli_run(
-        ["wait", deal_id, "--token", tokens[1],
-         "--receipt-file", str(receipts[1]), "--timeout", "30"],
-        srv.base, state)
+        [
+            "wait",
+            deal_id,
+            "--token",
+            tokens[1],
+            "--receipt-file",
+            str(receipts[1]),
+            "--timeout",
+            "30",
+        ],
+        srv.base,
+        state,
+    )
     assert waited.returncode == 0, waited.stderr + waited.stdout
-    cert_out = cli_run(["cert", deal_id, "--token", tokens[0], "--json"],
-                       srv.base, state)
+    cert_out = cli_run(
+        ["cert", deal_id, "--token", tokens[0], "--json"], srv.base, state
+    )
     assert cert_out.returncode == 0, cert_out.stderr
     cert_path = tmp_path / "cli-cert.json"
     cert_path.write_text(cert_out.stdout)
@@ -357,8 +518,17 @@ def test_cli_live_flow(live, tmp_path):
     replay_path.write_text(json.dumps([json.loads(p.read_text()) for p in receipts]))
     status = client.status()
     verified = cli_run(
-        ["verify", str(cert_path), "--pubkey",
-         status["current_pubkey"], "--replay", str(replay_path)], srv.base, state)
+        [
+            "verify",
+            str(cert_path),
+            "--pubkey",
+            status["current_pubkey"],
+            "--replay",
+            str(replay_path),
+        ],
+        srv.base,
+        state,
+    )
     assert verified.returncode == 0, verified.stderr + verified.stdout
 
     # Promoted CLI pipeline: `redeal cert <cert_id> --json` + `--pubkey-file` (pinned & status.json).
@@ -372,8 +542,12 @@ def test_cli_live_flow(live, tmp_path):
     pinned_path.write_text(status["current_pubkey"] + "\n")
     verified_pinned = cli_run(
         ["verify", str(cert_by_id_path), "--pubkey-file", str(pinned_path)],
-        srv.base, state)
-    assert verified_pinned.returncode == 0, verified_pinned.stderr + verified_pinned.stdout
+        srv.base,
+        state,
+    )
+    assert verified_pinned.returncode == 0, (
+        verified_pinned.stderr + verified_pinned.stdout
+    )
     assert "OK" in verified_pinned.stdout
 
     status_out = cli_run(["status", "--json"], srv.base, state)
@@ -382,15 +556,30 @@ def test_cli_live_flow(live, tmp_path):
     status_path.write_text(status_out.stdout)
     verified_status = cli_run(
         ["verify", str(cert_by_id_path), "--pubkey-file", str(status_path)],
-        srv.base, state)
-    assert verified_status.returncode == 0, verified_status.stderr + verified_status.stdout
+        srv.base,
+        state,
+    )
+    assert verified_status.returncode == 0, (
+        verified_status.stderr + verified_status.stdout
+    )
     assert "OK" in verified_status.stdout
 
     # Non-JSON create output prints invite_token without invite_link / /d/.
     text_create = cli_run(
-        ["create", "--mechanism", "auction.v1", "--party", "a", "--party", "b",
-         "--params", '{"direction":"reverse","unit":"USD"}'],
-        srv.base, state)
+        [
+            "create",
+            "--mechanism",
+            "auction.v1",
+            "--party",
+            "a",
+            "--party",
+            "b",
+            "--params",
+            '{"direction":"reverse","unit":"USD"}',
+        ],
+        srv.base,
+        state,
+    )
     assert text_create.returncode == 0, text_create.stderr
     assert "invite_token:" in text_create.stdout
     assert "invite_link:" not in text_create.stdout and "/d/" not in text_create.stdout
@@ -419,8 +608,12 @@ def _run_example(script, args, extra_env=None):
         env.update(extra_env)
     return subprocess.run(
         [sys.executable, os.path.join(ROOT, "examples", script), *args],
-        check=False, capture_output=True, text=True, env=env,
-        timeout=120, cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        cwd=ROOT,
     )
 
 
@@ -449,14 +642,23 @@ def test_examples_live_flow(live, tmp_path):
         ["--base-url", srv.base, "--pubkey-file", str(raw_pk_path)],
     )
     assert p1.returncode == 0, p1.stderr + p1.stdout
-    for needle in ("vendor_b", "$3,890.00", "389000", "3 committed",
-                   "2 qualifying", "OK", dev_fp, "/v1/certificates/c_"):
+    for needle in (
+        "vendor_b",
+        "$3,890.00",
+        "389000",
+        "3 committed",
+        "2 qualifying",
+        "OK",
+        dev_fp,
+        "/v1/certificates/c_",
+    ):
         assert needle in p1.stdout
     _assert_no_example_leaks(p1, ["425000", "4,250", "515000", "5,150"])
 
     # 2. auction.v1 using --dev-fetch-pubkey and REDEAL_URL fallback.
     p2 = _run_example(
-        "rfq_auction.py", ["--dev-fetch-pubkey"],
+        "rfq_auction.py",
+        ["--dev-fetch-pubkey"],
         extra_env={"REDEAL_URL": srv.base},
     )
     assert p2.returncode == 0, p2.stderr + p2.stdout
@@ -469,16 +671,30 @@ def test_examples_live_flow(live, tmp_path):
         ["--base-url", srv.base, "--pubkey-file", str(raw_pk_path)],
     )
     assert p3.returncode == 0, p3.stderr + p3.stdout
-    for needle in ("settled", "$11,750.00", "1175000", "OK",
-                   dev_fp, "/v1/certificates/c_"):
+    for needle in (
+        "settled",
+        "$11,750.00",
+        "1175000",
+        "OK",
+        dev_fp,
+        "/v1/certificates/c_",
+    ):
         assert needle in p3.stdout
     _assert_no_example_leaks(p3, ["1250000", "12,500", "1100000", "11,000"])
 
     # 4. settle.v1 non-overlapping (no_deal) with `status --json` pubkey file.
     p4 = _run_example(
         "blind_settle.py",
-        ["--base-url", srv.base, "--pubkey-file", str(status_path),
-         "--buyer-max", "1000000", "--seller-min", "1100000"],
+        [
+            "--base-url",
+            srv.base,
+            "--pubkey-file",
+            str(status_path),
+            "--buyer-max",
+            "1000000",
+            "--seller-min",
+            "1100000",
+        ],
     )
     assert p4.returncode == 0, p4.stderr + p4.stdout
     assert "no_deal" in p4.stdout and "OK" in p4.stdout
@@ -492,7 +708,8 @@ def test_examples_live_flow(live, tmp_path):
     assert p5.returncode != 0
     assert "bad signature" in p5.stderr
     _assert_no_example_leaks(
-        p5, ["425000", "4,250", "389000", "3,890", "515000", "5,150"],
+        p5,
+        ["425000", "4,250", "389000", "3,890", "515000", "5,150"],
     )
 
     # 6-12. Fast offline fail-closed validation checks (zero remote calls).
@@ -509,7 +726,8 @@ def test_examples_live_flow(live, tmp_path):
     assert p7.returncode != 0 and "plaintext http://" in p7.stderr
 
     p8 = _run_example(
-        "rfq_auction.py", ["--base-url", "https://redeal.dev/v1/"],
+        "rfq_auction.py",
+        ["--base-url", "https://redeal.dev/v1/"],
     )
     assert p8.returncode != 0 and "/v1" in p8.stderr
 
@@ -518,22 +736,25 @@ def test_examples_live_flow(live, tmp_path):
 
     p10 = _run_example(
         "rfq_auction.py",
-        ["--base-url", "http://127.0.0.1:1",
-         "--pubkey-file", str(raw_pk_path), "--dev-fetch-pubkey"],
+        [
+            "--base-url",
+            "http://127.0.0.1:1",
+            "--pubkey-file",
+            str(raw_pk_path),
+            "--dev-fetch-pubkey",
+        ],
     )
     assert p10.returncode != 0 and "cannot combine" in p10.stderr
 
     p11_bound = _run_example(
         "blind_settle.py",
-        ["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-         "--buyer-max", "-1"],
+        ["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey", "--buyer-max", "-1"],
     )
     assert p11_bound.returncode != 0 and "0..2^62-1" in p11_bound.stderr
 
     p11_timeout = _run_example(
         "blind_settle.py",
-        ["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-         "--timeout", "0"],
+        ["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey", "--timeout", "0"],
     )
     assert p11_timeout.returncode != 0 and "--timeout" in p11_timeout.stderr
 
@@ -613,11 +834,13 @@ def test_agent_market_mock_flow(live, tmp_path):
 
     formatted_forbidden = []
     for bid in losing_bids:
-        formatted_forbidden.extend([
-            f"${bid / 1_000_000:.6f}",
-            f"{bid:,} MICRO_USD",
-            f"{bid} MICRO_USD",
-        ])
+        formatted_forbidden.extend(
+            [
+                f"${bid / 1_000_000:.6f}",
+                f"{bid:,} MICRO_USD",
+                f"{bid} MICRO_USD",
+            ]
+        )
     _assert_no_example_leaks(proc, formatted_forbidden)
     combined = proc.stdout + "\n" + proc.stderr
     scrubbed = re.sub(r"(?:d_|c_|sha256:)[0-9a-f]{64}", "<ID>", combined)
@@ -658,18 +881,22 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
             elif "Task: Config security audit" in user_text:
                 ans = json.dumps(am.TASKS[1].expected)
             else:
-                ans = json.dumps({
-                    "approved_total_cents": 999999,
-                    "disputed_deduction_cents": 0,
-                    "approved_exception_items": [],
-                    "rejected_items": [],
-                })
+                ans = json.dumps(
+                    {
+                        "approved_total_cents": 999999,
+                        "disputed_deduction_cents": 0,
+                        "approved_exception_items": [],
+                        "rejected_items": [],
+                    }
+                )
             in_tok = 350 if len(user_text) < 4000 else 3500
             content = f"```json\n{ans}\n```\n\n**Reasoning:** concise check."
-            payload = json.dumps({
-                "choices": [{"message": {"content": content}}],
-                "usage": {"prompt_tokens": in_tok, "completion_tokens": 55},
-            }).encode("utf-8")
+            payload = json.dumps(
+                {
+                    "choices": [{"message": {"content": content}}],
+                    "usage": {"prompt_tokens": in_tok, "completion_tokens": 55},
+                }
+            ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -684,12 +911,18 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
         proc = _run_example(
             "agent_market.py",
             [
-                "--provider", "openai-compat",
-                "--llm-base-url", llm_url,
-                "--reasoning-effort", "none",
-                "--llm-timeout", "90",
-                "--base-url", srv.base,
-                "--pubkey-file", str(raw_pk_path),
+                "--provider",
+                "openai-compat",
+                "--llm-base-url",
+                llm_url,
+                "--reasoning-effort",
+                "none",
+                "--llm-timeout",
+                "90",
+                "--base-url",
+                srv.base,
+                "--pubkey-file",
+                str(raw_pk_path),
                 "--compare-stock",
             ],
             extra_env={"OPENAI_API_KEY": "sk-should-not-leak"},
@@ -713,7 +946,10 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
     paid = p1 + p2
     awarded = p1 + p2 + p3
     pct = ((stock_cost - paid) * 100) // stock_cost
-    assert f"Buyer paid {am.fmt_cost_pair(paid)} (awarded {am.fmt_micro_usd(awarded)})" in proc.stdout
+    assert (
+        f"Buyer paid {am.fmt_cost_pair(paid)} (awarded {am.fmt_micro_usd(awarded)})"
+        in proc.stdout
+    )
     assert (
         f"stock baseline: {am.fmt_micro_usd(stock_cost)} ({pct}% saved vs stock; "
         "passed 2/3 vs 2/3)"
@@ -725,11 +961,13 @@ def test_agent_market_openai_compat_flow(live, tmp_path, monkeypatch, capsys):
             assert len(line) <= 92, f"line > 92 chars ({len(line)}): {line!r}"
     formatted_forbidden = []
     for bid in losing_bids:
-        formatted_forbidden.extend([
-            f"${bid / 1_000_000:.6f}",
-            f"{bid:,} MICRO_USD",
-            f"{bid} MICRO_USD",
-        ])
+        formatted_forbidden.extend(
+            [
+                f"${bid / 1_000_000:.6f}",
+                f"{bid:,} MICRO_USD",
+                f"{bid} MICRO_USD",
+            ]
+        )
     _assert_no_example_leaks(proc, formatted_forbidden)
     scrubbed = re.sub(r"(?:d_|c_|sha256:)[0-9a-f]{64}", "<ID>", proc.stdout)
     for bid in losing_bids:
@@ -777,13 +1015,15 @@ def test_agent_market_anthropic_flow(live, tmp_path):
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length).decode("utf-8"))
-            seen_reqs.append((
-                self.path,
-                self.headers.get("x-api-key"),
-                self.headers.get("anthropic-version"),
-                body.get("system"),
-                body.get("model"),
-            ))
+            seen_reqs.append(
+                (
+                    self.path,
+                    self.headers.get("x-api-key"),
+                    self.headers.get("anthropic-version"),
+                    body.get("system"),
+                    body.get("model"),
+                )
+            )
             user_text = body["messages"][0]["content"]
             for task in am.TASKS:
                 if f"Task: {task.title}" in user_text:
@@ -791,10 +1031,12 @@ def test_agent_market_anthropic_flow(live, tmp_path):
                     break
             else:
                 ans = "{}"
-            payload = json.dumps({
-                "content": [{"type": "text", "text": ans}],
-                "usage": {"input_tokens": 350, "output_tokens": 55},
-            }).encode("utf-8")
+            payload = json.dumps(
+                {
+                    "content": [{"type": "text", "text": ans}],
+                    "usage": {"input_tokens": 350, "output_tokens": 55},
+                }
+            ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -809,10 +1051,14 @@ def test_agent_market_anthropic_flow(live, tmp_path):
         proc = _run_example(
             "agent_market.py",
             [
-                "--provider", "anthropic",
-                "--llm-base-url", llm_url,
-                "--base-url", srv.base,
-                "--pubkey-file", str(raw_pk_path),
+                "--provider",
+                "anthropic",
+                "--llm-base-url",
+                llm_url,
+                "--base-url",
+                srv.base,
+                "--pubkey-file",
+                str(raw_pk_path),
                 "--compare-stock",
             ],
             extra_env={"ANTHROPIC_API_KEY": "sk-ant-should-not-leak"},
@@ -834,11 +1080,13 @@ def test_agent_market_anthropic_flow(live, tmp_path):
     assert "[stock benchmark]" in proc.stdout
     formatted_forbidden = []
     for bid in losing_bids:
-        formatted_forbidden.extend([
-            f"${bid / 1_000_000:.6f}",
-            f"{bid:,} MICRO_USD",
-            f"{bid} MICRO_USD",
-        ])
+        formatted_forbidden.extend(
+            [
+                f"${bid / 1_000_000:.6f}",
+                f"{bid:,} MICRO_USD",
+                f"{bid} MICRO_USD",
+            ]
+        )
     _assert_no_example_leaks(proc, formatted_forbidden)
     scrubbed = re.sub(r"(?:d_|c_|sha256:)[0-9a-f]{64}", "<ID>", proc.stdout)
     for bid in losing_bids:
@@ -855,58 +1103,234 @@ def test_agent_market_offline_and_http_hardening(tmp_path, monkeypatch, capsys):
 
     bad_cases = [
         (["--base-url", "https://redeal.dev/v1/"], None, "/v1"),
-        (["--base-url", "http://redeal.dev", "--pubkey-file", prod_pk_path], None,
-         "plaintext http://"),
+        (
+            ["--base-url", "http://redeal.dev", "--pubkey-file", prod_pk_path],
+            None,
+            "plaintext http://",
+        ),
         (["--base-url", "http://127.0.0.1:1"], None, "--pubkey-file"),
-        (["--base-url", "http://127.0.0.1:1", "--pubkey-file", str(dummy_pk),
-          "--dev-fetch-pubkey"], None, "cannot combine"),
-        (["--base-url", "http://127.0.0.1:1", "--pubkey-file", str(link_pk)],
-         None, os.strerror(errno.ELOOP)),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--timeout", "0"], None, "--timeout"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--llm-timeout", "0"], None, "--llm-timeout"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--llm-timeout", "NaN"], None, "--llm-timeout"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--provider", "mock", "--reasoning-effort", "none"],
-         None, "--reasoning-effort"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--provider", "anthropic", "--reasoning-effort", "none"],
-         {"LLM_API_KEY": "sk-test"}, "--reasoning-effort"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--provider", "mock", "--llm-base-url", "http://127.0.0.1:1/v1"],
-         None, "--llm-base-url"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--provider", "openai-compat", "--model", "custom-x"],
-         {"LLM_API_KEY": "sk-test"}, "unknown model"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--provider", "openai-compat", "--model", "custom-x",
-          "--input-usd-per-1m", "1.0"],
-         {"LLM_API_KEY": "sk-test"}, "unknown model"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--input-usd-per-1m", "1e-10000000"], None, "between 0.01 and 1000000"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--input-usd-per-1m", "0"], None, "between 0.01 and 1000000"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--input-usd-per-1m", "0.009"], None, "between 0.01 and 1000000"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--input-usd-per-1m", "-1"], None, "between 0.01 and 1000000"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--input-usd-per-1m", "NaN"], None, "between 0.01 and 1000000"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--output-usd-per-1m", "Infinity"], None, "between 0.01 and 1000000"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--input-usd-per-1m", "1000001"], None, "between 0.01 and 1000000"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--provider", "openai-compat",
-          "--llm-base-url", "https://api.openai.com/v1\r\nX-Test: 1"],
-         {"LLM_API_KEY": "sk-test"}, "invalid --llm-base-url"),
-        (["--base-url", "https://redeal.dev", "--provider", "openai-compat"],
-         None, "missing API key"),
-        (["--base-url", "http://127.0.0.1:1", "--dev-fetch-pubkey",
-          "--provider", "openai-compat"],
-         {"LLM_API_KEY": "sk-bad\nsecret-part"}, "invalid LLM_API_KEY"),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--pubkey-file",
+                str(dummy_pk),
+                "--dev-fetch-pubkey",
+            ],
+            None,
+            "cannot combine",
+        ),
+        (
+            ["--base-url", "http://127.0.0.1:1", "--pubkey-file", str(link_pk)],
+            None,
+            os.strerror(errno.ELOOP),
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--timeout",
+                "0",
+            ],
+            None,
+            "--timeout",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--llm-timeout",
+                "0",
+            ],
+            None,
+            "--llm-timeout",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--llm-timeout",
+                "NaN",
+            ],
+            None,
+            "--llm-timeout",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--provider",
+                "mock",
+                "--reasoning-effort",
+                "none",
+            ],
+            None,
+            "--reasoning-effort",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--provider",
+                "anthropic",
+                "--reasoning-effort",
+                "none",
+            ],
+            {"LLM_API_KEY": "sk-test"},
+            "--reasoning-effort",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--provider",
+                "mock",
+                "--llm-base-url",
+                "http://127.0.0.1:1/v1",
+            ],
+            None,
+            "--llm-base-url",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--provider",
+                "openai-compat",
+                "--model",
+                "custom-x",
+            ],
+            {"LLM_API_KEY": "sk-test"},
+            "unknown model",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--provider",
+                "openai-compat",
+                "--model",
+                "custom-x",
+                "--input-usd-per-1m",
+                "1.0",
+            ],
+            {"LLM_API_KEY": "sk-test"},
+            "unknown model",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--input-usd-per-1m",
+                "1e-10000000",
+            ],
+            None,
+            "between 0.01 and 1000000",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--input-usd-per-1m",
+                "0",
+            ],
+            None,
+            "between 0.01 and 1000000",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--input-usd-per-1m",
+                "0.009",
+            ],
+            None,
+            "between 0.01 and 1000000",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--input-usd-per-1m",
+                "-1",
+            ],
+            None,
+            "between 0.01 and 1000000",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--input-usd-per-1m",
+                "NaN",
+            ],
+            None,
+            "between 0.01 and 1000000",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--output-usd-per-1m",
+                "Infinity",
+            ],
+            None,
+            "between 0.01 and 1000000",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--input-usd-per-1m",
+                "1000001",
+            ],
+            None,
+            "between 0.01 and 1000000",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--provider",
+                "openai-compat",
+                "--llm-base-url",
+                "https://api.openai.com/v1\r\nX-Test: 1",
+            ],
+            {"LLM_API_KEY": "sk-test"},
+            "invalid --llm-base-url",
+        ),
+        (
+            ["--base-url", "https://redeal.dev", "--provider", "openai-compat"],
+            None,
+            "missing API key",
+        ),
+        (
+            [
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--dev-fetch-pubkey",
+                "--provider",
+                "openai-compat",
+            ],
+            {"LLM_API_KEY": "sk-bad\nsecret-part"},
+            "invalid LLM_API_KEY",
+        ),
     ]
     for args, env, needle in bad_cases:
         proc = _run_example("agent_market.py", args, extra_env=env)
@@ -937,10 +1361,12 @@ def test_agent_market_offline_and_http_hardening(tmp_path, monkeypatch, capsys):
                 self.end_headers()
             elif self.path == "/ok/v1/messages":
                 seen_ant_key.append(self.headers.get("x-api-key"))
-                ok = json.dumps({
-                    "content": [{"type": "text", "text": '{"ok":1}'}],
-                    "usage": {"input_tokens": 10, "output_tokens": 5},
-                }).encode()
+                ok = json.dumps(
+                    {
+                        "content": [{"type": "text", "text": '{"ok":1}'}],
+                        "usage": {"input_tokens": 10, "output_tokens": 5},
+                    }
+                ).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(ok)))
@@ -974,27 +1400,55 @@ def test_agent_market_offline_and_http_hardening(tmp_path, monkeypatch, capsys):
     try:
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
         with pytest.raises(RuntimeError, match="HTTP 302"):
-            am.call_llm("openai-compat", "gpt-4o-mini",
-                        f"{base}/redirect/v1/chat/completions", "sk-secret", "s", "u")
+            am.call_llm(
+                "openai-compat",
+                "gpt-4o-mini",
+                f"{base}/redirect/v1/chat/completions",
+                "sk-secret",
+                "s",
+                "u",
+            )
         assert not redirect_followed
 
         with pytest.raises(RuntimeError) as exc_401:
-            am.call_llm("anthropic", "claude-haiku-4-5",
-                        f"{base}/badkey/v1/messages", "sk-super-secret-token", "s", "u")
+            am.call_llm(
+                "anthropic",
+                "claude-haiku-4-5",
+                f"{base}/badkey/v1/messages",
+                "sk-super-secret-token",
+                "s",
+                "u",
+            )
         assert "HTTP 401" in str(exc_401.value)
         assert "sk-super-secret-token" not in str(exc_401.value)
 
         with pytest.raises(TypeError, match="usage"):
-            am.call_llm("openai-compat", "gpt-4o-mini",
-                        f"{base}/nousage/v1/chat/completions", None, "s", "u")
+            am.call_llm(
+                "openai-compat",
+                "gpt-4o-mini",
+                f"{base}/nousage/v1/chat/completions",
+                None,
+                "s",
+                "u",
+            )
 
         with pytest.raises(ValueError, match="byte cap"):
-            am.call_llm("openai-compat", "gpt-4o-mini",
-                        f"{base}/huge/v1/chat/completions", None, "s", "u")
+            am.call_llm(
+                "openai-compat",
+                "gpt-4o-mini",
+                f"{base}/huge/v1/chat/completions",
+                None,
+                "s",
+                "u",
+            )
 
         text, in_t, out_t = am.call_llm(
-            "anthropic", "claude-haiku-4-5", f"{base}/ok/v1/messages",
-            "sk-ant-explicit", "s", "u",
+            "anthropic",
+            "claude-haiku-4-5",
+            f"{base}/ok/v1/messages",
+            "sk-ant-explicit",
+            "s",
+            "u",
         )
         assert text == '{"ok":1}' and (in_t, out_t) == (10, 5)
         assert seen_ant_key == ["sk-ant-explicit"]
@@ -1002,9 +1456,9 @@ def test_agent_market_offline_and_http_hardening(tmp_path, monkeypatch, capsys):
         httpd.shutdown()
         httpd.server_close()
 
-    assert am.verify_task_answer(
-        am.TASKS[0], '{"a":' * 1500 + "1" + "}" * 1500
-    ) is False
+    assert (
+        am.verify_task_answer(am.TASKS[0], '{"a":' * 1500 + "1" + "}" * 1500) is False
+    )
 
     void_expect = {
         "mechanism": "auction.v1",
@@ -1025,10 +1479,14 @@ def test_agent_market_offline_and_http_hardening(tmp_path, monkeypatch, capsys):
         "void_flakers": [{"index": 1, "label": "builder_extract"}],
         "result": None,
     }
-    am.check_cert_binding(void_cert, void_cert["deal_id"], void_expect, list(am.BUILDERS))
+    am.check_cert_binding(
+        void_cert, void_cert["deal_id"], void_expect, list(am.BUILDERS)
+    )
     bad_void = dict(void_cert, result={"outcome": "no_award"})
     with pytest.raises(ValueError, match="null result"):
-        am.check_cert_binding(bad_void, bad_void["deal_id"], void_expect, list(am.BUILDERS))
+        am.check_cert_binding(
+            bad_void, bad_void["deal_id"], void_expect, list(am.BUILDERS)
+        )
 
     monkeypatch.setattr(
         am,
@@ -1036,7 +1494,9 @@ def test_agent_market_offline_and_http_hardening(tmp_path, monkeypatch, capsys):
         lambda *a, **k: (void_cert, void_expect["terms_hash"], 100),
     )
     capsys.readouterr()
-    rc_void = am.main(["--base-url", "https://redeal.dev", "--pubkey-file", str(dummy_pk)])
+    rc_void = am.main(
+        ["--base-url", "https://redeal.dev", "--pubkey-file", str(dummy_pk)]
+    )
     out_void = capsys.readouterr().out
     assert rc_void == 1
     assert "VOID (flakers: builder_extract)" in out_void
@@ -1110,9 +1570,7 @@ def test_discovery_surfaces_and_caddyfile():
     ]
     assert robots_lines == want_robots
     disallows = [
-        ln.split(":", 1)[1].strip()
-        for ln in robots_lines
-        if ln.startswith("Disallow:")
+        ln.split(":", 1)[1].strip() for ln in robots_lines if ln.startswith("Disallow:")
     ]
 
     def _is_disallowed(path):
@@ -1165,8 +1623,7 @@ def test_discovery_surfaces_and_caddyfile():
     for href in links:
         assert href.startswith("https://"), href
         assert not any(
-            bad in href
-            for bad in ("/d/", "/c/", "/c/c_", "/v1/", "stage.redeal.dev")
+            bad in href for bad in ("/d/", "/c/", "/c/c_", "/v1/", "stage.redeal.dev")
         ), href
         if href.startswith("https://redeal.dev/"):
             rel = href.removeprefix("https://redeal.dev")
@@ -1184,7 +1641,9 @@ def test_discovery_surfaces_and_caddyfile():
     ):
         assert needle in llms_txt, needle
 
-    raw_pk = (root_dir / "docs" / "redeal.dev.pubkey").read_text(encoding="utf-8").strip()
+    raw_pk = (
+        (root_dir / "docs" / "redeal.dev.pubkey").read_text(encoding="utf-8").strip()
+    )
     want_fp = "sha256:" + hashlib.sha256(bytes.fromhex(raw_pk[8:])).hexdigest()
     for text in (llms_txt, site_skill_txt):
         fps = re.findall(r"sha256:[0-9a-f]{64}", text)
@@ -1203,16 +1662,21 @@ def test_discovery_surfaces_and_caddyfile():
 
     caddy_txt = (root_dir / "Caddyfile").read_text(encoding="utf-8")
     blocks = _parse_caddy_blocks(caddy_txt)
-    assert {"redeal.dev", "api.redeal.dev", "www.redeal.dev", "stage.redeal.dev"} <= set(
-        blocks
-    )
+    assert {
+        "redeal.dev",
+        "api.redeal.dev",
+        "www.redeal.dev",
+        "stage.redeal.dev",
+    } <= set(blocks)
 
     for host in ("redeal.dev", "stage.redeal.dev"):
         stripped = [ln.strip() for ln in blocks[host]]
         assert "redir /index.html / permanent" in stripped, host
         assert "redir /d /d/ permanent" not in stripped, host
         assert "redir /c /c/ permanent" not in stripped, host
-        assert "handle @dpage {" not in stripped and "handle @cpage {" not in stripped, host
+        assert (
+            "handle @dpage {" not in stripped and "handle @cpage {" not in stripped
+        ), host
         assert "try_files {path} {path}/index.html" in stripped, host
         assert "try_files {path} {path}/index.html /index.html" not in stripped, host
 
@@ -1222,10 +1686,19 @@ def test_discovery_surfaces_and_caddyfile():
 
     prod_assets = set(
         next(
-            ln.strip() for ln in blocks["redeal.dev"] if ln.strip().startswith("@asset ")
+            ln.strip()
+            for ln in blocks["redeal.dev"]
+            if ln.strip().startswith("@asset ")
         ).split()
     )
-    for p in ("/style.css", "/robots.txt", "/sitemap.xml", "/llms.txt", "/skill.md", "/openapi.json"):
+    for p in (
+        "/style.css",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/llms.txt",
+        "/skill.md",
+        "/openapi.json",
+    ):
         assert p in prod_assets, p
 
     stage_assets = set(
@@ -1252,13 +1725,16 @@ def test_discovery_surfaces_and_caddyfile():
     api_stripped = [ln.strip() for ln in blocks["api.redeal.dev"]]
     assert 'X-Robots-Tag "noindex, nofollow"' in api_stripped
     assert "redir https://redeal.dev{uri} 308" in api_stripped
-    assert not any(ln.startswith(("handle ", "@v1", "@small", "log ")) for ln in api_stripped)
+    assert not any(
+        ln.startswith(("handle ", "@v1", "@small", "log ")) for ln in api_stripped
+    )
 
 
 def test_homepage_http_and_portal_404s(live):
     srv, _client = live
     h = Harness(srv.port).start()
     try:
+
         def fetch(path):
             conn = http.client.HTTPConnection("127.0.0.1", h.port, timeout=10)
             conn.request("GET", path)
@@ -1278,7 +1754,30 @@ def test_homepage_http_and_portal_404s(live):
         assert len(cert_links) == 7  # 1 hero secondary CTA + 6 terminal links
         assert "uvx redeal verify cert.json" in html
 
-        for p, want_st in (("/index.html", 301), ("/d/", 404), ("/c/", 404), ("/nonexistent", 404)):
+        for p, want_mime in (
+            ("/style.css", "text/css"),
+            ("/skill.md", "text/markdown"),
+            ("/openapi.json", "application/json"),
+            ("/llms.txt", "text/plain"),
+            ("/robots.txt", "text/plain"),
+            ("/sitemap.xml", "application/xml"),
+        ):
+            st_a, hdr_a, _ = fetch(p)
+            assert st_a == 200, (p, st_a)
+            assert want_mime in hdr_a.get("content-type", ""), (p, hdr_a)
+            assert "default-src 'self'" in hdr_a.get("content-security-policy", ""), p
+
+        st_api, hdr_api, body_api = fetch("/v1/status")
+        assert st_api == 200
+        assert "application/json" in hdr_api.get("content-type", "")
+        assert json.loads(body_api)["current_pubkey"].startswith("mldsa65:")
+
+        for p, want_st in (
+            ("/index.html", 301),
+            ("/d/", 404),
+            ("/c/", 404),
+            ("/nonexistent", 404),
+        ):
             st_p, hdr_p, _ = fetch(p)
             assert st_p == want_st, (p, st_p)
             if want_st == 301:
