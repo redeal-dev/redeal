@@ -605,8 +605,32 @@ def test_browser_homepage_smoke(stack):
         )
         assert page.locator(banned).count() == 0
 
-        for asset in ("/style.css", "/skill.md", "/openapi.json"):
-            assert page.request.get(f"{harness.base}{asset}").status == 200
+        for asset, ctype_prefix in (
+            ("/style.css", "text/css"),
+            ("/skill.md", "text/markdown"),
+            ("/openapi.json", "application/json"),
+            ("/robots.txt", "text/plain"),
+            ("/sitemap.xml", "application/xml"),
+            ("/llms.txt", "text/plain"),
+        ):
+            asset_resp = page.request.get(f"{harness.base}{asset}")
+            assert asset_resp.status == 200, asset
+            ctype = asset_resp.headers.get("content-type") or ""
+            assert ctype.startswith(ctype_prefix), f"{asset}: {ctype}"
+
+        assert page.request.get(f"{harness.base}/nonexistent-discovery-check").status == 404
+        for bare, dest in (("/d", "/d/"), ("/c", "/c/"), ("/index.html", "/")):
+            redir = page.request.get(f"{harness.base}{bare}", max_redirects=0)
+            assert redir.status == 301, bare
+            assert redir.headers.get("location") == dest
+        for portal in ("/d/", "/c/"):
+            p_resp = page.request.get(f"{harness.base}{portal}")
+            assert p_resp.status == 200
+            assert p_resp.headers.get("x-robots-tag") == "noindex, nofollow"
+
+        llms_link = page.locator('footer a[href="/llms.txt"]')
+        assert llms_link.count() == 1
+        assert llms_link.inner_text().strip() == "llms.txt"
 
         assert page.locator("body > header").count() == 1
         assert page.locator("body > main").count() == 1

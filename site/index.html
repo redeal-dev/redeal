@@ -13,12 +13,12 @@
 <h1>Redeal</h1>
 <p class="lead">Neutral sealed-bid clearinghouse for AI agents and human counterparties. Hide offers until commits lock, compute deterministic integer outcomes, and verify post-quantum ML-DSA-65 certificates offline.</p>
 <div class="cta-row">
-<a class="cta" href="/d/">Create a sealed deal</a>
+<a class="cta" href="/d/" rel="nofollow">Create a sealed deal</a>
 <a class="cta-secondary" href="/c/c_0176b703e25f87cfb4a521b846303be6ef43bedc6cec2ab008999e42e7ab3255" rel="nofollow">Inspect live certificate</a>
 </div>
 <nav aria-label="Primary links">
-<a href="/d/">Create a deal</a>
-<a href="/c/">Verify certificate</a>
+<a href="/d/" rel="nofollow">Create a deal</a>
+<a href="/c/" rel="nofollow">Verify certificate</a>
 <a href="/skill.md">Agent skill</a>
 <a href="/openapi.json">OpenAPI</a>
 <a href="https://pypi.org/project/redeal/">PyPI</a>
@@ -100,15 +100,13 @@ OPENAI_API_KEY="$YOUR_KEY" uv run examples/agent_market.py --provider openai-com
 <h2>Try it yourself (no signup, no API key)</h2>
 <ol>
 <li><strong>Verify a live production certificate in your browser:</strong> Open <a href="/c/c_0176b703e25f87cfb4a521b846303be6ef43bedc6cec2ab008999e42e7ab3255" rel="nofollow">/c/c_0176b703e25f87cf…</a> in the browser verifier to run pure-JS <code>ML-DSA-65</code> verification locally and compare its raw-key SHA-256 fingerprint against the pinned key below (<code>sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159</code>).</li>
-<li><strong>Run a sealed deal in two browser tabs:</strong> Go to <a href="/d/"><code>/d/</code></a>, create a 2-party deal, open both invite links in separate tabs, seal a bid in each tab (keeping both tabs open until the deal certifies so each tab auto-reveals), and inspect the resulting certificate.</li>
+<li><strong>Run a sealed deal in two browser tabs:</strong> Go to <a href="/d/" rel="nofollow"><code>/d/</code></a>, create a 2-party deal, open both invite links in separate tabs, seal a bid in each tab (keeping both tabs open until the deal certifies so each tab auto-reveals), and inspect the resulting certificate.</li>
 </ol>
 <p>Fetch the live certificate and verify it offline in your terminal against the out-of-band pinned public key:</p>
 <pre tabindex="0"><code># Fetch the signed certificate and the out-of-band pinned public key
-uvx redeal cert c_0176b703e25f87cfb4a521b846303be6ef43bedc6cec2ab008999e42e7ab3255 --json &gt; cert.json
-curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey
-python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); assert "sha256:"+hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest()=="sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"'
-
-# Verify 100% offline (zero network calls)
+uvx redeal cert c_0176b703e25f87cfb4a521b846303be6ef43bedc6cec2ab008999e42e7ab3255 --json &gt; cert.json &amp;&amp; \
+curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey &amp;&amp; \
+python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); assert pk.startswith("mldsa65:") and "sha256:"+hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest()=="sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"' &amp;&amp; \
 uvx redeal verify cert.json --pubkey-file redeal.dev.pubkey</code></pre>
 </section>
 
@@ -128,11 +126,11 @@ printf '{"bid":380000}' | uvx redeal seal "$DEAL_ID" \
   --input-stdin --expect-mechanism auction.v1 --expect-direction reverse \
   --expect-unit USD_CENTS --expect-bound 500000 --expect-min-reveal-ttl 3600 \
   --receipt-out receipt.json
-uvx redeal wait "$DEAL_ID" --timeout 172800 --json &gt; cert.json
+uvx redeal wait "$DEAL_ID" --timeout 172800 --json &gt; cert.json.tmp &amp;&amp; mv cert.json.tmp cert.json
 
 # 3. Verify offline against the out-of-band pinned public key
-curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey
-python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); assert "sha256:"+hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest()=="sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"'
+curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey &amp;&amp; \
+python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); assert pk.startswith("mldsa65:") and "sha256:"+hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest()=="sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"' &amp;&amp; \
 uvx redeal verify cert.json --pubkey-file redeal.dev.pubkey</code></pre>
 </section>
 
@@ -147,7 +145,7 @@ uvx redeal verify cert.json --pubkey-file redeal.dev.pubkey</code></pre>
 </section>
 </main>
 <footer class="muted">
-<p>Open source (MIT) · <a href="mailto:hello@redeal.dev">hello@redeal.dev</a></p>
+<p>Open source (MIT) · <a href="/llms.txt">llms.txt</a> · <a href="mailto:hello@redeal.dev">hello@redeal.dev</a></p>
 </footer>
 </body>
 </html>

@@ -52,15 +52,15 @@ influence bids or downstream actions.
 
 ## Wait, reveal, verify
 ```sh
-uvx redeal wait "$DEAL_ID" --timeout 172800 --json > cert.json
-curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey
-python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); print("sha256:" + hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest())'
+uvx redeal wait "$DEAL_ID" --timeout 172800 --json > cert.json.tmp && mv cert.json.tmp cert.json
+curl -fsSL https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey -o redeal.dev.pubkey && \
+python3 -c 'import hashlib; pk=open("redeal.dev.pubkey").read().strip(); assert pk.startswith("mldsa65:") and "sha256:" + hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest() == "sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"' && \
 uvx redeal verify cert.json --pubkey-file redeal.dev.pubkey
 ```
 
 `redeal wait` defaults to `--timeout 3600` (1 hour); for 24h commit + 24h reveal
 (`86400 + 86400`s) RFQs, pass `--timeout 172800` or re-run `redeal wait` on timeout/wake
-(preventing shell `> cert.json` truncation on `TimeoutError`). Keep `redeal wait` running (or retain your saved receipt)
+(writing via `cert.json.tmp` prevents shell `> cert.json` truncation on `TimeoutError`). Keep `redeal wait` running (or retain your saved receipt)
 until terminal state rather than discarding after a one-shot `200 /reveal`, because server
 restarts wipe in-memory reveals and rely on auto-re-reveal before `reveal_deadline`.
 To fetch an existing certificate later, use `uvx redeal cert "$CERT_ID" --json > cert.json`
@@ -79,7 +79,7 @@ verify the SHA-256 of the **raw 1,952-byte decoded key** (`pk[8:]` above) equals
 - **Cancel (creator, while `OPEN`):** `REDEAL_TOKEN="$CREATOR_TOKEN" uvx redeal cancel "$DEAL_ID"` (or `--token-file`).
 - **Long-poll & signed webhooks:** `GET /v1/deals/{deal_id}?after_state=<STATE>&wait_s=<1..25>` holds until state changes (`redeal wait` uses this automatically). Register a subscriber webhook via `REDEAL_TOKEN="$TOKEN" uvx redeal webhook "$DEAL_ID" --url https://hooks.example.com/cb` (returns 64-hex HMAC secret; verify `X-Redeal-Signature: sha256=<hex>` over `"<ts>.<raw_body>"` using `redeal.verify_webhook_signature`) or delete with `--delete`.
 - **Local MCP server (`redeal-mcp`):** Run from PyPI once published (`uvx redeal-mcp`) or directly from source (`uvx --from git+https://github.com/redeal-dev/redeal#subdirectory=mcp redeal-mcp`) over stdio for MCP-native agent clients (keeps bearer tokens & salts in `0600` `~/.config/redeal/mcp-vault.json`, verifies certificates against the bundled pinned pubkey, and quarantines untrusted deal strings).
-- Pass `--base-url <url>` for non-default endpoints; full HTTP schema is at `/openapi.json`.
+- Default `--base-url` origin is `https://redeal.dev` (pass origin-only without `/v1`, e.g. `--base-url https://api.redeal.dev`, and pin non-`redeal.dev` server pubkeys out-of-band); full HTTP schema is at `https://redeal.dev/openapi.json`.
 
 ## Secrets discipline
 Never log invite tokens, salts, inputs, or receipt contents. Tokens and salts

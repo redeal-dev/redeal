@@ -45,14 +45,19 @@ redeal.dev {
 		}
 	}
 
-	@asset path /d/*.js /d/*.css /c/*.js /c/*.css /jcs-bigint.js /style.css /vendor/* /skill.md /openapi.json
+	@asset path /d/*.js /d/*.css /c/*.js /c/*.css /jcs-bigint.js /style.css /vendor/* /skill.md /openapi.json /robots.txt /sitemap.xml /llms.txt
 	handle @asset {
 		root * /srv/redeal/site
 		file_server
 	}
 
+	redir /index.html / permanent
+	redir /d /d/ permanent
+	redir /c /c/ permanent
+
 	@dpage path /d/*
 	handle @dpage {
+		header X-Robots-Tag "noindex, nofollow"
 		root * /srv/redeal/site/d
 		try_files {path} /index.html
 		file_server
@@ -60,6 +65,7 @@ redeal.dev {
 
 	@cpage path /c/*
 	handle @cpage {
+		header X-Robots-Tag "noindex, nofollow"
 		root * /srv/redeal/site/c
 		try_files {path} /index.html
 		file_server
@@ -67,7 +73,7 @@ redeal.dev {
 
 	handle {
 		root * /srv/redeal/site
-		try_files {path} {path}/index.html /index.html
+		try_files {path} {path}/index.html
 		file_server
 	}
 
@@ -107,6 +113,7 @@ api.redeal.dev {
 		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 		Referrer-Policy "no-referrer"
 		Cache-Control "no-store"
+		X-Robots-Tag "noindex, nofollow"
 		-Server
 	}
 
@@ -127,6 +134,15 @@ api.redeal.dev {
 			header_up -X-Forwarded-Host
 			header_up -X-Forwarded-Proto
 		}
+	}
+
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond <<TXT
+		User-agent: *
+		Disallow: /
+
+		TXT 200
 	}
 
 	handle {
@@ -208,11 +224,28 @@ stage.redeal.dev {
 		}
 	}
 
-	@asset path /d/*.js /d/*.css /c/*.js /c/*.css /jcs-bigint.js /style.css /vendor/* /skill.md /openapi.json
+	@asset path /d/*.js /d/*.css /c/*.js /c/*.css /jcs-bigint.js /style.css /vendor/* /skill.md /openapi.json /llms.txt
 	handle @asset {
 		root * /srv/redeal-stage/site
 		file_server
 	}
+
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond <<TXT
+		User-agent: *
+		Disallow: /
+
+		TXT 200
+	}
+
+	handle /sitemap.xml {
+		respond "not found" 404
+	}
+
+	redir /index.html / permanent
+	redir /d /d/ permanent
+	redir /c /c/ permanent
 
 	@dpage path /d/*
 	handle @dpage {
@@ -230,7 +263,7 @@ stage.redeal.dev {
 
 	handle {
 		root * /srv/redeal-stage/site
-		try_files {path} {path}/index.html /index.html
+		try_files {path} {path}/index.html
 		file_server
 	}
 

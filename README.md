@@ -7,8 +7,8 @@ Sealed offers, deterministic outcomes, and post-quantum signed certificates for 
 Two or more parties commit SHA-256 hashes of JCS-canonicalized inputs (`sha256(JCS(input) || salt)`), reveal after the commit deadline closes, and receive an identical certificate signed with ML-DSA-65 (`FIPS 204`). Private bids, bounds, and salts (`auction.v1`, `settle.v1`) live only in zeroized RAM until outcome computation or expiry and never touch SQLite; `flip.v1` nonces and salts are intentionally published inside the certificate (`cert_json`) for self-verifying randomness, and every certificate is independently re-runnable and offline-verifiable.
 
 - **Website & portals:** https://redeal.dev (`/d/` deal portal, `/c/` offline verifier)
-- **API:** https://api.redeal.dev (also same-origin at https://redeal.dev/v1/)
-- **Agent skill & OpenAPI spec:** https://redeal.dev/skill.md · https://redeal.dev/openapi.json
+- **API:** https://api.redeal.dev (origin-only `--base-url`; same-origin at https://redeal.dev, endpoints under `/v1/`)
+- **Agent skill, discovery & OpenAPI spec:** https://redeal.dev/skill.md · https://redeal.dev/llms.txt · https://redeal.dev/openapi.json (install repo skill via `npx skills add redeal-dev/redeal` or copy [`skills/redeal/`](skills/redeal/SKILL.md) to `.agents/skills/redeal`)
 
 ## Quickstart (`uvx redeal`)
 
@@ -28,7 +28,7 @@ printf '{"bid":380000}' | uvx redeal seal "$DEAL_ID" \
   --receipt-out receipt.json
 
 # 3. Wait for reveal window + certification (override default 3600s --timeout), then verify offline
-uvx redeal wait "$DEAL_ID" --timeout 172800 --json > cert.json
+uvx redeal wait "$DEAL_ID" --timeout 172800 --json > cert.json.tmp && mv cert.json.tmp cert.json
 uvx redeal verify cert.json --pubkey-file docs/redeal.dev.pubkey
 ```
 
@@ -42,7 +42,7 @@ Pin the `redeal.dev` ML-DSA-65 signing key out-of-band instead of trusting a liv
 Verify the pinned key's fingerprint locally before passing `--pubkey-file docs/redeal.dev.pubkey`:
 
 ```sh
-python3 -c 'import hashlib; pk=open("docs/redeal.dev.pubkey").read().strip(); print("sha256:" + hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest())'
+python3 -c 'import hashlib; pk=open("docs/redeal.dev.pubkey").read().strip(); assert pk.startswith("mldsa65:") and "sha256:"+hashlib.sha256(bytes.fromhex(pk[8:])).hexdigest()=="sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159"' && \
 uvx redeal verify cert.json --pubkey-file docs/redeal.dev.pubkey
 ```
 
@@ -87,7 +87,8 @@ All arithmetic is strict integer (`i64` / `0..=2^62-1`), with zero AI or floatin
 | `server/` | Rust HTTP server (`axum`, SQLite, per-deal RAM shards, rate limits, AWS KMS `ML_DSA_65` `EXTERNAL_MU` signer) |
 | `python/` | `redeal` Python SDK & CLI (`cryptography >= 47.0.0`, JCS + offline ML-DSA-65 verification) |
 | `examples/` | Runnable agent scripts (`rfq_auction.py`, `agent_market.py`, `blind_settle.py`) using `redeal` SDK + offline ML-DSA-65 verification |
-| `site/` | Static landing page, `/d/` deal portal, `/c/` offline browser verifier, `skill.md`, `openapi.json`, vendored crypto + `SHA256SUMS` |
+| `site/` | Static landing page, `/d/` deal portal, `/c/` offline browser verifier, `skill.md`, `llms.txt`, `robots.txt`, `sitemap.xml`, `openapi.json`, vendored crypto + `SHA256SUMS` |
+| `skills/` | Installable Agent Skill (`redeal/SKILL.md`) mirroring `site/skill.md` with YAML frontmatter |
 | `vectors/` | Frozen golden vectors, torture/KAT fixtures, `reference.py` oracle, and live KMS smoke vector |
 | `tests/` | Live Rust/Python/JS E2E and Playwright browser suites |
 | `docs/` | Canonical protocol & architecture spec (`SPEC.md`) |

@@ -12,6 +12,7 @@ import http.server
 import importlib.util
 import json
 import os
+import pathlib
 import re
 import shutil
 import socket
@@ -19,6 +20,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.robotparser
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -1047,3 +1050,216 @@ def test_agent_market_offline_and_http_hardening(tmp_path, monkeypatch, capsys):
     out_void = capsys.readouterr().out
     assert rc_void == 1
     assert "VOID (flakers: builder_extract)" in out_void
+
+
+def _parse_caddy_blocks(text):
+    blocks, block, depth = {}, None, 0
+    for raw_line in text.splitlines():
+        s = raw_line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if block is None:
+            if s.endswith("{") and not s.startswith("{"):
+                block = s[:-1].strip()
+                blocks[block] = []
+                depth = 1
+            elif "{" in s:
+                depth += s.count("{") - s.count("}")
+                block = "__global__" if depth > 0 else None
+        else:
+            blocks.setdefault(block, []).append(raw_line)
+            depth += s.count("{") - s.count("}")
+            if depth <= 0:
+                block, depth = None, 0
+    return blocks
+
+
+def _extract_caddy_subblock(lines, start_header):
+    idx = next(i for i, ln in enumerate(lines) if ln.strip() == start_header)
+    out, depth = [], 0
+    for ln in lines[idx:]:
+        out.append(ln.strip())
+        depth += ln.count("{") - ln.count("}")
+        if depth <= 0:
+            return out
+    raise AssertionError(f"unclosed Caddy subblock: {start_header}")
+
+
+def test_discovery_surfaces_and_caddyfile():
+    root_dir = pathlib.Path(ROOT)
+    site_dir = root_dir / "site"
+    site_skill_raw = (site_dir / "skill.md").read_bytes()
+    repo_skill_raw = (root_dir / "skills" / "redeal" / "SKILL.md").read_bytes()
+    assert b"\r\n" not in site_skill_raw
+    assert b"\r\n" not in repo_skill_raw
+    assert repo_skill_raw.startswith(b"---\n")
+    fm_part, body = repo_skill_raw[4:].split(b"\n---\n\n", 1)
+    fm_lines = fm_part.decode("utf-8").splitlines()
+    assert len(fm_lines) == 2
+    assert fm_lines[0] == "name: redeal"
+    assert fm_lines[1].startswith('description: "') and fm_lines[1].endswith('"')
+    desc = json.loads(fm_lines[1].split(": ", 1)[1])
+    assert 0 < len(desc) <= 1024
+    assert body == site_skill_raw
+
+    site_skill_txt = site_skill_raw.decode("utf-8")
+    assert "https://redeal.dev" in site_skill_txt
+    assert "https://redeal.dev/openapi.json" in site_skill_txt
+    assert "`/openapi.json`" not in site_skill_txt
+
+    robots_raw = (site_dir / "robots.txt").read_bytes()
+    assert b"\r\n" not in robots_raw and robots_raw.endswith(b"\n")
+    robots_txt = robots_raw.decode("utf-8")
+    robots_lines = robots_txt.splitlines()
+    want_robots = [
+        "User-agent: *",
+        "Disallow: /v1/",
+        "Disallow: /d",
+        "Disallow: /c",
+        "Allow: /",
+        "",
+        "Sitemap: https://redeal.dev/sitemap.xml",
+    ]
+    assert robots_lines == want_robots
+    disallows = [
+        ln.split(":", 1)[1].strip()
+        for ln in robots_lines
+        if ln.startswith("Disallow:")
+    ]
+
+    def _is_disallowed(path):
+        for d in disallows:
+            if d.endswith("$") and path == d[:-1]:
+                return True
+            if not d.endswith("$") and path.startswith(d):
+                return True
+        return False
+
+    rp = urllib.robotparser.RobotFileParser()
+    rp.parse(robots_lines)
+    for blocked in ("/v1/status", "/d", "/d/", "/d/d_123", "/c", "/c/", "/c/c_123"):
+        assert _is_disallowed(blocked), blocked
+        assert not rp.can_fetch("GPTBot", blocked), blocked
+    for allowed in ("/", "/llms.txt", "/skill.md", "/openapi.json", "/sitemap.xml"):
+        assert not _is_disallowed(allowed), allowed
+        assert rp.can_fetch("GPTBot", allowed), allowed
+    assert "stage.redeal.dev" not in robots_txt and "http://" not in robots_txt
+
+    sitemap_raw = (site_dir / "sitemap.xml").read_bytes()
+    assert b"\r\n" not in sitemap_raw and sitemap_raw.endswith(b"\n")
+    sitemap_txt = sitemap_raw.decode("utf-8")
+    assert "stage.redeal.dev" not in sitemap_txt
+    root = ET.fromstring(sitemap_txt)
+    ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+    assert root.tag == f"{ns}urlset"
+    locs = [el.text for el in root.findall(f"{ns}url/{ns}loc")]
+    want_locs = [
+        "https://redeal.dev/",
+        "https://redeal.dev/llms.txt",
+        "https://redeal.dev/skill.md",
+        "https://redeal.dev/openapi.json",
+    ]
+    assert locs == want_locs and len(set(locs)) == len(locs)
+    for loc in locs:
+        assert not loc.startswith("http://") and "stage.redeal.dev" not in loc
+        rel = loc.removeprefix("https://redeal.dev")
+        target = "index.html" if rel == "/" else rel.lstrip("/")
+        assert (site_dir / target).is_file(), loc
+        assert not _is_disallowed(rel) and rp.can_fetch("GPTBot", rel), loc
+
+    llms_raw = (site_dir / "llms.txt").read_bytes()
+    assert b"\r\n" not in llms_raw and llms_raw.endswith(b"\n")
+    llms_txt = llms_raw.decode("utf-8")
+    assert llms_txt.startswith("# Redeal\n\n> ")
+    assert "## Docs" in llms_txt and "## Optional" in llms_txt
+    links = re.findall(r"\]\(([^)]+)\)", llms_txt)
+    assert links
+    for href in links:
+        assert href.startswith("https://"), href
+        assert not any(
+            bad in href
+            for bad in ("/d/", "/c/", "/c/c_", "/v1/", "stage.redeal.dev")
+        ), href
+        if href.startswith("https://redeal.dev/"):
+            rel = href.removeprefix("https://redeal.dev")
+            target = "index.html" if rel == "/" else rel.lstrip("/")
+            assert (site_dir / target).is_file(), href
+    for needle in (
+        "https://redeal.dev/skill.md",
+        "https://redeal.dev/openapi.json",
+        "auction.v1",
+        "settle.v1",
+        "flip.v1",
+        "VOID",
+        "docs/redeal.dev.pubkey",
+        "1,952",
+    ):
+        assert needle in llms_txt, needle
+
+    raw_pk = (root_dir / "docs" / "redeal.dev.pubkey").read_text(encoding="utf-8").strip()
+    want_fp = "sha256:" + hashlib.sha256(bytes.fromhex(raw_pk[8:])).hexdigest()
+    for text in (llms_txt, site_skill_txt):
+        fps = re.findall(r"sha256:[0-9a-f]{64}", text)
+        assert fps and all(fp == want_fp for fp in fps)
+    assert not re.search(r"mldsa65:[0-9a-f]{3904}", llms_txt)
+    for leak in (
+        r"/Users/",
+        r"/home/",
+        r"127\.0\.0\.1",
+        r"localhost",
+        r"::1",
+        r"(?:ct|it|d)_[0-9a-f]{64}",
+        r"\b(?:\d{1,3}\.){3}\d{1,3}\b",
+    ):
+        assert not re.search(leak, llms_txt), leak
+
+    caddy_txt = (root_dir / "Caddyfile").read_text(encoding="utf-8")
+    blocks = _parse_caddy_blocks(caddy_txt)
+    assert {"redeal.dev", "api.redeal.dev", "www.redeal.dev", "stage.redeal.dev"} <= set(
+        blocks
+    )
+
+    for host in ("redeal.dev", "stage.redeal.dev"):
+        stripped = [ln.strip() for ln in blocks[host]]
+        assert "redir /index.html / permanent" in stripped, host
+        assert "redir /d /d/ permanent" in stripped, host
+        assert "redir /c /c/ permanent" in stripped, host
+        assert "try_files {path} {path}/index.html" in stripped, host
+        assert "try_files {path} {path}/index.html /index.html" not in stripped, host
+
+    prod_stripped = [ln.strip() for ln in blocks["redeal.dev"]]
+    assert 'X-Robots-Tag "noindex, nofollow"' not in prod_stripped
+    assert "handle /robots.txt {" not in prod_stripped
+    for handle_hdr in ("handle @dpage {", "handle @cpage {"):
+        sub = _extract_caddy_subblock(blocks["redeal.dev"], handle_hdr)
+        assert 'header X-Robots-Tag "noindex, nofollow"' in sub, handle_hdr
+
+    prod_assets = set(
+        next(
+            ln.strip() for ln in blocks["redeal.dev"] if ln.strip().startswith("@asset ")
+        ).split()
+    )
+    for p in ("/robots.txt", "/sitemap.xml", "/llms.txt", "/skill.md", "/openapi.json"):
+        assert p in prod_assets, p
+
+    stage_assets = set(
+        next(
+            ln.strip()
+            for ln in blocks["stage.redeal.dev"]
+            if ln.strip().startswith("@asset ")
+        ).split()
+    )
+    assert "/llms.txt" in stage_assets
+    assert "/robots.txt" not in stage_assets and "/sitemap.xml" not in stage_assets
+
+    for host in ("api.redeal.dev", "stage.redeal.dev"):
+        stripped = [ln.strip() for ln in blocks[host]]
+        assert 'X-Robots-Tag "noindex, nofollow"' in stripped, host
+        sub = _extract_caddy_subblock(blocks[host], "handle /robots.txt {")
+        assert 'header Content-Type "text/plain; charset=utf-8"' in sub, host
+        assert "respond <<TXT" in sub and "User-agent: *" in sub, host
+        assert "Disallow: /" in sub and "TXT 200" in sub, host
+        assert not any("\\n" in ln for ln in sub), host
+
+    s_sub = _extract_caddy_subblock(blocks["stage.redeal.dev"], "handle /sitemap.xml {")
+    assert 'respond "not found" 404' in s_sub

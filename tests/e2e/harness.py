@@ -30,6 +30,8 @@ MIME = {
     ".css": "text/css; charset=utf-8",
     ".json": "application/json",
     ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8",
 }
 
 
@@ -82,35 +84,60 @@ def make_handler(backend_port):
             candidates = []
             if path in ("/", ""):
                 candidates = [os.path.join(SITE, "index.html")]
-            elif path.startswith("/d/") and not path.endswith(".js") or path == "/d":
+            elif path.startswith("/d/") and not path.endswith((".js", ".css")):
                 candidates = [os.path.join(SITE, "d", "index.html")]
-            elif path.startswith("/c/") and not path.endswith(".js") or path == "/c":
+            elif path.startswith("/c/") and not path.endswith((".js", ".css")):
                 candidates = [os.path.join(SITE, "c", "index.html")]
             else:
                 rel = path.lstrip("/")
                 candidates = [os.path.join(SITE, rel)]
             for cand in candidates:
                 real = os.path.abspath(cand)
-                if real.startswith(SITE) and os.path.isfile(real):
+                if os.path.commonpath([real, SITE]) == SITE and os.path.isfile(real):
                     return real
             return False
 
-        def do_GET(self):
+        def _serve_static(self, head_only=False):
+            path_only = self.path.split("?", 1)[0].split("#", 1)[0]
+            if path_only in ("/d", "/c"):
+                self._send_headers(
+                    301, "text/plain; charset=utf-8", 0,
+                    [("Location", f"{path_only}/")])
+                return
+            if path_only == "/index.html":
+                self._send_headers(
+                    301, "text/plain; charset=utf-8", 0,
+                    [("Location", "/")])
+                return
             if self.path.startswith("/v1/"):
                 self._proxy()
                 return
             path = self._static_path()
             if not path:
                 self._send_headers(404, "text/plain", 9)
-                self.wfile.write(b"not found")
+                if not head_only:
+                    self.wfile.write(b"not found")
                 return
             ext = os.path.splitext(path)[1]
             with open(path, "rb") as fh:
                 data = fh.read()
+            extra = (
+                [("X-Robots-Tag", "noindex, nofollow")]
+                if path_only.startswith(("/d/", "/c/"))
+                and not path_only.endswith((".js", ".css"))
+                else ()
+            )
             self._send_headers(
                 200, MIME.get(ext, "application/octet-stream"),
-                len(data))
-            self.wfile.write(data)
+                len(data), extra)
+            if not head_only:
+                self.wfile.write(data)
+
+        def do_GET(self):
+            self._serve_static(head_only=False)
+
+        def do_HEAD(self):
+            self._serve_static(head_only=True)
 
         do_POST = _proxy
         do_PUT = _proxy
