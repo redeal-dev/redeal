@@ -12,6 +12,7 @@ from reference import (  # noqa: E402
     commitment_of,
     flip_result,
     jcs_bytes,
+    overlap_result,
     parse_strict,
     settle_result,
 )
@@ -121,6 +122,45 @@ def gen_flip():
     case("pick2_custom", {"candidates": ["zoe", "amy", "max"], "pick": 2},
          ["amy", "max", "zoe"], ["aa" * 16, "bb" * 20, "cc" * 32])
     write("flip_v1.json", {"cases": cases})
+
+
+def gen_overlap():
+    cases = []
+
+    def tag(n):
+        return f"{n:064x}"
+
+    def case(name, params, tags0, tags1):
+        inputs = [{"tags": tags0}, {"tags": tags1}]
+        parties = parties_with(["party_a", "party_b"], inputs)
+        result, props = overlap_result(DEAL, params, parties, inputs)
+        cases.append({
+            "name": name, "deal_id": DEAL, "params": params,
+            "parties": parties, "inputs": inputs,
+            "result": result, "properties": props,
+        })
+
+    t1, t2, t3, t4 = tag(1), tag(2), tag(3), tag(4)
+    case("exists_match", {"mode": "exists", "max_items": 10},
+         [t1, t2], [t2, t3])
+    case("exists_disjoint", {"mode": "exists", "max_items": 10},
+         [t1, t3], [t2, t4])
+    case("count_zero", {"mode": "count", "max_items": 10},
+         [t1], [t2])
+    case("count_partial", {"mode": "count", "max_items": 10},
+         [t1, t2, t3], [t2, t3, t4])
+    case("count_full", {"mode": "count", "max_items": 10},
+         [t1, t2], [t1, t2])
+    case("tags_empty_both", {"mode": "tags", "max_items": 10},
+         [], [])
+    case("tags_empty_one", {"mode": "tags", "max_items": 10},
+         [t1, t2], [])
+    case("tags_partial", {"mode": "tags", "max_items": 10},
+         [t1, t2, t4], [t2, t3, t4])
+    big_a = [tag(i) for i in range(1, 1001)]
+    big_b = [tag(i) for i in range(501, 1501)]
+    case("tags_max_1000", {"mode": "tags", "max_items": 1000}, big_a, big_b)
+    write("overlap_v1.json", {"cases": cases})
 
 
 def torture_cases():
@@ -283,6 +323,7 @@ if __name__ == "__main__":
     gen_auction()
     gen_settle()
     gen_flip()
+    gen_overlap()
     torture_cases()
     gen_kat()
     gen_fuzz()

@@ -310,6 +310,25 @@ def flip_result(deal_id, params, parties, inputs, salts):
     return result, ["verifiability", "commit_reveal_randomness"]
 
 
+def overlap_result(deal_id, params, parties, inputs):
+    tags0 = set(inputs[0]["tags"])
+    tags1 = set(inputs[1]["tags"])
+    matched = sorted(tags0 & tags1)
+    mode = params["mode"]
+    result = {
+        "method": "sealed_overlap",
+        "mode": mode,
+        "max_items": params["max_items"],
+        "overlap": bool(matched),
+    }
+    if mode == "count":
+        result["overlap_count"] = len(matched)
+    elif mode == "tags":
+        result["overlap_count"] = len(matched)
+        result["matched_tags"] = matched
+    return result, ["sealed_sets"]
+
+
 def external_mu(pk_raw, msg):
     inner = hashlib.shake_256(pk_raw).digest(64)
     return hashlib.shake_256(inner + b"\x00\x00" + msg).digest(64)
