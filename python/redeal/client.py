@@ -1,5 +1,6 @@
 """Redeal Python SDK client (spec 8.1)."""
 
+import itertools
 import math
 import secrets
 import time
@@ -9,7 +10,7 @@ from dataclasses import dataclass, field
 
 from .jcs import MAX_BID, commitment_of, is_lower_hex, jcs_bytes, parse_strict, validate_salt
 
-_KEYS = "mechanism item terms_hash external_ref parties_count min_commits role unit direction bound pick candidates min_reveal_ttl_s".split()  # noqa: SIM905
+_KEYS = "mechanism item terms_hash external_ref parties_count min_commits role unit direction bound pick candidates min_reveal_ttl_s mode max_items".split()  # noqa: SIM905
 
 
 class RedealError(Exception):
@@ -145,7 +146,21 @@ def _retry_after(headers):
                 return None
 
 
-def _validate_input(mech, value):
+def _validate_input(mech, value, params=None):
+    if mech == "overlap.v1":
+        if not isinstance(value, dict) or set(value) != {"tags"}:
+            raise ValueError("overlap.v1 input must be exactly {tags}")
+        tags = value["tags"]
+        limit = (params or {}).get("max_items", 1000)
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("max_items must be an integer in 1..1000")
+        if not isinstance(tags, list) or len(tags) > limit:
+            raise ValueError(f"tags must be a list of at most {limit} items")
+        if not all(is_lower_hex(t, 32, 32) for t in tags):
+            raise ValueError("each tag must be 64 lowercase hex chars")
+        if any(a >= b for a, b in itertools.pairwise(tags)):
+            raise ValueError("tags must be strictly ascending and unique")
+        return value
     name = {"auction.v1": "bid", "settle.v1": "bound", "flip.v1": "nonce"}.get(mech)
     if name is None:
         raise ValueError(f"unknown mechanism: {mech}")
@@ -261,7 +276,7 @@ class RedealClient:
                 raise ValueError("input is required for this mechanism")
             value = {"nonce": secrets.token_hex(32)}
         else:
-            value = _validate_input(deal.mechanism, input)
+            value = _validate_input(deal.mechanism, input, deal.params)
         return SealReceipt(deal_id, party.index, invite_token, commitment_of(value, salt), value, salt)
 
     def _check_expect(self, deal, party, expect):
@@ -279,6 +294,8 @@ class RedealClient:
             "unit": p.get("unit"),
             "direction": p.get("direction"),
             "pick": p.get("pick"),
+            "mode": p.get("mode"),
+            "max_items": p.get("max_items"),
             "role": party.role if party else None,
             "min_commits": p.get("min_commits", 2 if deal.mechanism == "auction.v1" else len(deal.parties)),
         }

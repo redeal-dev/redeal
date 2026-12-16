@@ -34,13 +34,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "redeal_create_deal",
         "description": (
-            "Create a sealed deal (auction.v1, settle.v1, or flip.v1). "
+            "Create a sealed deal (auction.v1, settle.v1, flip.v1, or overlap.v1). "
             "Saves creator_token safely in the local vault and returns party invite_tokens for distribution."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "mechanism": {"type": "string", "enum": ["auction.v1", "settle.v1", "flip.v1"]},
+                "mechanism": {"type": "string", "enum": ["auction.v1", "settle.v1", "flip.v1", "overlap.v1"]},
                 "parties": {
                     "type": "array",
                     "minItems": 2,
@@ -52,7 +52,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                             "role": {
                                 "type": "string",
                                 "enum": ["buyer", "seller"],
-                                "description": "Required ('buyer' and 'seller') for settle.v1; disallowed on auction.v1/flip.v1.",
+                                "description": "Required ('buyer' and 'seller') for settle.v1; disallowed on auction.v1/flip.v1/overlap.v1.",
                             },
                         },
                         "required": ["label"],
@@ -62,7 +62,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "params": {
                     "type": "object",
                     "default": {},
-                    "description": "Mechanism parameters (auction.v1: {direction, unit, bound?, min_commits?, item?}; settle.v1: {unit}; flip.v1: {candidates?, pick?}).",
+                    "description": "Mechanism parameters (auction.v1: {direction, unit, bound?, min_commits?, item?}; settle.v1: {unit}; flip.v1: {candidates?, pick?}; overlap.v1: {mode, max_items, item?}).",
                 },
                 "commit_ttl_s": {"type": "integer", "minimum": 10},
                 "reveal_ttl_s": {"type": "integer", "minimum": 30},
@@ -117,13 +117,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "alias": {"type": "string", "minLength": 1, "maxLength": 128},
                 "input": {
                     "type": "object",
-                    "description": "Sealed input (auction.v1: {bid}; settle.v1: {bound}; flip.v1: {nonce} or omit when auto_nonce=true).",
+                    "description": "Sealed input (auction.v1: {bid}; settle.v1: {bound}; flip.v1: {nonce} or omit when auto_nonce=true; overlap.v1: {tags: [sorted 64-hex]}).",
                 },
                 "auto_nonce": {"type": "boolean", "default": False},
                 "expect": {
                     "type": "object",
                     "default": {},
-                    "description": "Preconditions enforced before sealing (mechanism, unit, direction, bound, min_commits, min_reveal_ttl_s, item, terms_hash, external_ref, parties_count, role, candidates, pick).",
+                    "description": "Preconditions enforced before sealing (mechanism, unit, direction, bound, min_commits, min_reveal_ttl_s, item, terms_hash, external_ref, parties_count, role, candidates, pick, mode, max_items).",
                 },
             },
             "required": ["deal_id"],

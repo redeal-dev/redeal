@@ -370,6 +370,52 @@ def test_mcp_stdio_e2e_lifecycle(tmp_path):
         cancelled = _call_tool(proc, 15, "redeal_cancel_deal", {"deal_id": created2["deal_id"]})
         assert cancelled["state"] == "CANCELLED"
 
+        # overlap.v1 lifecycle through MCP
+        t1, t2, t3 = f"{1:064x}", f"{2:064x}", f"{3:064x}"
+        ov = _call_tool(
+            proc,
+            16,
+            "redeal_create_deal",
+            {
+                "mechanism": "overlap.v1",
+                "parties": [{"label": "firm_a"}, {"label": "firm_b"}],
+                "params": {"mode": "tags", "max_items": 10},
+                "commit_ttl_s": 300,
+                "reveal_ttl_s": 600,
+            },
+        )
+        ov_id = ov["deal_id"]
+        _call_tool(proc, 17, "redeal_save_token", {"alias": "fa", "token": ov["parties"][0]["invite_token"], "deal_id": ov_id})
+        _call_tool(proc, 18, "redeal_save_token", {"alias": "fb", "token": ov["parties"][1]["invite_token"], "deal_id": ov_id})
+        _call_tool(
+            proc,
+            19,
+            "redeal_seal",
+            {
+                "deal_id": ov_id,
+                "alias": "fa",
+                "input": {"tags": [t1, t2]},
+                "expect": {"mechanism": "overlap.v1", "mode": "tags", "max_items": 10},
+            },
+        )
+        _call_tool(
+            proc,
+            20,
+            "redeal_seal",
+            {
+                "deal_id": ov_id,
+                "alias": "fb",
+                "input": {"tags": [t2, t3]},
+                "expect": {"mechanism": "overlap.v1", "mode": "tags", "max_items": 10},
+            },
+        )
+        _call_tool(proc, 21, "redeal_reveal", {"deal_id": ov_id, "alias": "fb"})
+        ov_wait = _call_tool(proc, 22, "redeal_wait_certificate", {"deal_id": ov_id, "alias": "fa", "timeout_s": 10})
+        assert ov_wait["verified"] is True
+        assert ov_wait["cert"]["result"]["overlap"] is True
+        assert ov_wait["cert"]["result"]["overlap_count"] == 1
+        assert ov_wait["cert"]["result"]["matched_tags"] == [t2]
+
         proc.stdin.close()
         rc = proc.wait(timeout=5)
         assert rc == 0, proc.stderr.read().decode("utf-8") if proc.stderr else ""

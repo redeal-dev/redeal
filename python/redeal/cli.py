@@ -149,7 +149,7 @@ def _input(args):
 
 def _expect(args):
     a = args
-    flag_keys = "expect_mechanism expect_item expect_terms_hash expect_external_ref expect_parties_count expect_min_commits expect_min_reveal_ttl_s expect_role expect_unit expect_direction expect_pick expect_bound expect_candidate".split()  # noqa: SIM905
+    flag_keys = "expect_mechanism expect_item expect_terms_hash expect_external_ref expect_parties_count expect_min_commits expect_min_reveal_ttl_s expect_role expect_unit expect_direction expect_pick expect_mode expect_max_items expect_bound expect_candidate".split()  # noqa: SIM905
     modes = sum([bool(a.no_expect), a.expect_json is not None, any(getattr(a, k, None) is not None for k in flag_keys)])
     if modes > 1:
         raise ValueError("conflicting --no-expect / --expect-json / --expect-* flags")
@@ -159,7 +159,9 @@ def _expect(args):
         return {}
     if a.expect_json is not None:
         return _json_obj(a.expect_json, "expect")
-    out = {k[7:]: getattr(a, k) for k in flag_keys[:-2] if getattr(a, k, None) is not None}
+    out = {
+        k[7:]: getattr(a, k) for k in flag_keys if k not in ("expect_bound", "expect_candidate") and getattr(a, k, None) is not None
+    }
     if a.expect_bound is not None:
         out["bound"] = None if a.expect_bound == "none" else int(a.expect_bound)
     if a.expect_candidate:
@@ -230,7 +232,8 @@ def _parser():
         "--input --input-file --receipt-out --expect-mechanism --expect-item --expect-terms-hash --expect-external-ref --expect-role --expect-unit --expect-direction --expect-bound --expect-json",
     )
     opt(p, "--input-stdin --auto-nonce --no-expect --force", action="store_true")
-    opt(p, "--expect-parties-count --expect-min-commits --expect-pick", type=int)
+    opt(p, "--expect-parties-count --expect-min-commits --expect-pick --expect-max-items", type=int)
+    opt(p, "--expect-mode", choices=["exists", "count", "tags"])
     opt(p, "--expect-min-reveal-ttl", type=int, dest="expect_min_reveal_ttl_s")
     opt(p, "--expect-candidate", action="append", dest="expect_candidate")
     p = ps["wait"]
@@ -301,7 +304,13 @@ def _seal(client, args, state_dir):
         os.chmod(path, 0o600)
     explicit, has_explicit = _input(a)
     expect = _expect(a)
-    reuse = pending is not None and (a.auto_nonce or not has_explicit or explicit == pending.input)
+    same_input = (
+        isinstance(explicit, dict)
+        and pending is not None
+        and set(explicit) == set(pending.input)
+        and all(type(explicit[k]) is type(pending.input[k]) and explicit[k] == pending.input[k] for k in explicit)
+    )
+    reuse = pending is not None and (a.auto_nonce or not has_explicit or same_input)
     if pending is not None and not reuse:
         if _committed(c.get_deal(a.deal_id, a.token), a.token):
             raise ValueError("already committed; refusing to overwrite pending receipt")
@@ -423,7 +432,7 @@ def main(argv=None, client_factory=None):
     except SystemExit as e:
         return 1 if e.code else 0
     if getattr(args, "version", False):
-        return print("redeal 2.2.0") or 0
+        return print("redeal 2.3.0") or 0
     if not getattr(args, "command", None):
         return parser.print_help() or 1
     if args.command == "verify":

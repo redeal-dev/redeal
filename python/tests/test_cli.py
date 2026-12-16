@@ -745,7 +745,7 @@ def test_cli_long_poll_and_version(capsys):
     factory = factory_for(stub)
 
     assert main(["--version"], client_factory=factory) == 0
-    assert capsys.readouterr().out.strip() == "redeal 2.2.0"
+    assert capsys.readouterr().out.strip() == "redeal 2.3.0"
 
     states = ["OPEN", "REVEALING"]
 
@@ -760,3 +760,61 @@ def test_cli_long_poll_and_version(capsys):
     assert stub.wait_calls[1][0] == "OPEN"
     assert stub.wait_calls[1][1] in (9, 10)
     assert main(["webhook", DEAL, "--token", CT], client_factory=factory) == 1
+
+
+def test_cli_overlap_expect_and_strict_reuse(tmp_path):
+    stub = StubClient()
+    seen_expect = {}
+
+    def ov_prepare(deal_id, invite_token, input, *, expect, salt=None):
+        seen_expect.update(expect)
+        use_salt = salt or "aa" * 32
+        return SealReceipt(deal_id, 0, invite_token, commitment_of(input, use_salt), input, use_salt)
+
+    stub.prepare_seal = ov_prepare
+    factory = factory_for(stub)
+    state_dir = tmp_path / "state"
+    t1, t2 = f"{1:064x}", f"{2:064x}"
+
+    # --expect-mode and --expect-max-items flow cleanly to expect dict
+    assert (
+        main(
+            [
+                "seal",
+                DEAL,
+                "--token",
+                IT,
+                "--state-dir",
+                str(state_dir),
+                "--input",
+                json.dumps({"tags": [t1, t2]}),
+                "--expect-mechanism",
+                "overlap.v1",
+                "--expect-mode",
+                "tags",
+                "--expect-max-items",
+                "10",
+            ],
+            client_factory=factory,
+        )
+        == 0
+    )
+    assert seen_expect == {"mechanism": "overlap.v1", "mode": "tags", "max_items": 10}
+
+    # Pending {"bid": 1} receipt is NOT treated as reuse for {"bid": True}
+    stub2 = StubClient()
+    state2 = tmp_path / "state2"
+    assert (
+        main(
+            ["seal", DEAL, "--token", IT, "--state-dir", str(state2), "--input", '{"bid":1}', "--no-expect"],
+            client_factory=factory_for(stub2),
+        )
+        == 0
+    )
+    assert (
+        main(
+            ["seal", DEAL, "--token", IT, "--state-dir", str(state2), "--input", '{"bid":true}', "--no-expect"],
+            client_factory=factory_for(stub2),
+        )
+        == 1
+    )

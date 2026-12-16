@@ -369,3 +369,53 @@ def test_long_poll_and_retry_recovery():
     assert make_client(retry_fake).wait_certificate(DEAL, TOKEN, receipt=receipt_for(), timeout_s=10)["cert_id"] == CERT
     second_get = [p for m, p, _, _ in retry_fake.calls if m == "GET" and p.startswith("/v1/deals/")][1]
     assert "?" not in second_get
+
+
+def test_overlap_client_seal_and_validation():
+    t1, t2, t3 = f"{1:064x}", f"{2:064x}", f"{3:064x}"
+    fake = FakeTransport()
+    overlap_deal = {
+        "deal_id": DEAL,
+        "mechanism": "overlap.v1",
+        "params": {"mode": "count", "max_items": 2},
+        "state": "OPEN",
+        "server_now": 100,
+        "commit_deadline": 200,
+        "reveal_deadline": 300,
+        "your_party_index": 0,
+        "parties": [
+            {"index": 0, "label": "a", "committed": False, "did_not_bid": False, "revealed": False},
+            {"index": 1, "label": "b", "committed": False, "did_not_bid": False, "revealed": False},
+        ],
+    }
+    fake.gets = [resp(200, overlap_deal)] * 8
+    client = make_client(fake)
+    r = client.seal(
+        DEAL,
+        TOKEN,
+        {"tags": [t1, t2]},
+        expect={"mechanism": "overlap.v1", "mode": "count", "max_items": 2},
+        salt=SALT,
+    )
+    assert r.input == {"tags": [t1, t2]}
+
+    with pytest.raises(ExpectMismatch):
+        client.prepare_seal(DEAL, TOKEN, {"tags": [t1]}, expect={"mode": "tags"}, salt=SALT)
+    with pytest.raises(ExpectMismatch):
+        client.prepare_seal(DEAL, TOKEN, {"tags": [t1]}, expect={"max_items": 10}, salt=SALT)
+    for bad in (
+        {"tags": [t2, t1]},
+        {"tags": [t1, t1]},
+        {"tags": [t1, t2, t3]},
+        {"tags": ["AA" * 32]},
+        {"tags": [t1], "extra": 1},
+    ):
+        with pytest.raises(ValueError):
+            client.prepare_seal(DEAL, TOKEN, bad, expect={"mechanism": "overlap.v1"}, salt=SALT)
+
+    from redeal.client import _validate_input
+
+    with pytest.raises(ValueError, match="at most 1000"):
+        _validate_input("overlap.v1", {"tags": [f"{i:064x}" for i in range(1, 1002)]})
+    with pytest.raises(ValueError, match="max_items"):
+        _validate_input("overlap.v1", {"tags": [t1]}, {"max_items": True})

@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.resources
+import itertools
 import struct
 
 from cryptography.exceptions import InvalidSignature
@@ -13,6 +14,7 @@ _PROPS = {
     "auction.v1": ["sealed_bidding"],
     "settle.v1": ["sealed_offers", "individual_rationality", "budget_balance"],
     "flip.v1": ["verifiability", "commit_reveal_randomness"],
+    "overlap.v1": ["sealed_sets"],
 }
 _CERT_REQ = {
     "cert_version",
@@ -42,6 +44,11 @@ _AUCTION_REQ = {
 _SETTLE_KEYS = {"method", "outcome", "price", "unit"}
 _FLIP_KEYS = {"method", "winner", "selected", "candidates", "pick", "entropy", "reveals"}
 _FLIP_REVEAL_KEYS = {"index", "nonce", "salt"}
+_OVERLAP_KEYS = {
+    "exists": {"method", "mode", "max_items", "overlap"},
+    "count": {"method", "mode", "max_items", "overlap", "overlap_count"},
+    "tags": {"method", "mode", "max_items", "overlap", "overlap_count", "matched_tags"},
+}
 _BIDI = {0x061C, 0xFEFF} | set(range(0x200B, 0x2010)) | set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A))
 
 
@@ -148,6 +155,22 @@ def _flip(deal_id, params, parties, inputs, salts):
     return result, list(_PROPS["flip.v1"])
 
 
+def _overlap(deal_id, params, parties, inputs):
+    _req(len(parties) == 2 and len(inputs) == 2, "bad overlap parties")
+    mode, max_items = (params or {}).get("mode"), (params or {}).get("max_items")
+    _req(isinstance(mode, str) and mode in _OVERLAP_KEYS, "bad overlap mode")
+    _req(type(max_items) is int and 1 <= max_items <= 1000, "bad max_items")
+    for inp in inputs:
+        _v_input("overlap.v1", params, inp)
+    matched = sorted(set(inputs[0]["tags"]) & set(inputs[1]["tags"]))
+    result = {"method": "sealed_overlap", "mode": mode, "max_items": max_items, "overlap": bool(matched)}
+    if mode in ("count", "tags"):
+        result["overlap_count"] = len(matched)
+    if mode == "tags":
+        result["matched_tags"] = matched
+    return result, list(_PROPS["overlap.v1"])
+
+
 def compute_result(mechanism, deal_id, params, parties, inputs, salts=None):
     if mechanism == "auction.v1":
         return _auction(deal_id, params or {}, parties, inputs)
@@ -155,6 +178,8 @@ def compute_result(mechanism, deal_id, params, parties, inputs, salts=None):
         return _settle(deal_id, params or {}, parties, inputs)
     if mechanism == "flip.v1":
         return _flip(deal_id, params or {}, parties, inputs, salts or [])
+    if mechanism == "overlap.v1":
+        return _overlap(deal_id, params or {}, parties, inputs)
     raise ValueError(f"unknown mechanism: {mechanism}")
 
 
@@ -226,6 +251,22 @@ def _check_flip_result(parties, result):
     _req(isinstance(result["winner"], str), "bad winner")
 
 
+def _check_overlap_result(result):
+    mode = result.get("mode")
+    _req(isinstance(mode, str) and mode in _OVERLAP_KEYS, "bad overlap mode")
+    _req(set(result) == _OVERLAP_KEYS[mode], "bad overlap result keys")
+    _req(result["method"] == "sealed_overlap", "bad overlap method")
+    max_items, ov = result["max_items"], result["overlap"]
+    _req(type(max_items) is int and 1 <= max_items <= 1000 and type(ov) is bool, "bad overlap fields")
+    if mode in ("count", "tags"):
+        oc = result["overlap_count"]
+        _req(type(oc) is int and 0 <= oc <= max_items and ov == (oc > 0), "bad overlap_count")
+    if mode == "tags":
+        mt = result["matched_tags"]
+        _req(isinstance(mt, list) and len(mt) == result["overlap_count"], "bad matched_tags")
+        _req(all(is_lower_hex(t, 32, 32) for t in mt) and all(a < b for a, b in itertools.pairwise(mt)), "bad matched_tags order")
+
+
 def _check_result(mech, parties, result):
     if mech == "auction.v1":
         _check_auction_result(parties, result)
@@ -241,6 +282,8 @@ def _check_result(mech, parties, result):
             raise ValueError("bad settle outcome")
     elif mech == "flip.v1":
         _check_flip_result(parties, result)
+    elif mech == "overlap.v1":
+        _check_overlap_result(result)
 
 
 def _structural(cert):
@@ -257,7 +300,10 @@ def _structural(cert):
         "external_ref" not in cert or (_is_printable(g("external_ref")) and len(g("external_ref").encode()) <= 128),
         "bad external_ref",
     )
-    _req(isinstance(parties, list) and (len(parties) == 2 if mech == "settle.v1" else 2 <= len(parties) <= 64), "bad parties")
+    _req(
+        isinstance(parties, list) and (len(parties) == 2 if mech in ("settle.v1", "overlap.v1") else 2 <= len(parties) <= 64),
+        "bad parties",
+    )
     labels = set()
     for i, p in enumerate(parties):
         _req(isinstance(p, dict), "bad party")
@@ -360,15 +406,23 @@ def _flip_auto(cert, parties, result):
     _req(jcs_bytes(rec) == jcs_bytes(result), "result mismatch")
 
 
-def _v_input(mech, inp):
+def _v_input(mech, params, inp):
     _req(isinstance(inp, dict), "bad input")
+    if mech == "overlap.v1":
+        _req(set(inp) == {"tags"}, "bad input keys")
+        max_items = (params or {}).get("max_items")
+        _req(type(max_items) is int and 1 <= max_items <= 1000, "bad max_items")
+        tags = inp["tags"]
+        _req(isinstance(tags, list) and len(tags) <= max_items, "bad tags")
+        _req(all(is_lower_hex(t, 32, 32) for t in tags) and all(a < b for a, b in itertools.pairwise(tags)), "bad tags order")
+        return
     key = {"auction.v1": "bid", "settle.v1": "bound", "flip.v1": "nonce"}[mech]
     _req(set(inp) == {key}, "bad input keys")
     v = inp[key]
     _req(is_lower_hex(v, 16, 64) if key == "nonce" else type(v) is int and 0 <= v <= MAX_BID, "bad input value")
 
 
-def _normalize(mech, reveals, parties):
+def _normalize(mech, params, reveals, parties):
     by_pos, out = {p["index"]: p for p in parties}, {}
     for e in _seq(reveals, "bad reveals"):
         if not isinstance(e, dict):
@@ -382,7 +436,10 @@ def _normalize(mech, reveals, parties):
         _req(type(idx) is int and idx not in out and idx in by_pos, "bad reveal index")
         party = by_pos[idx]
         _req(not party.get("did_not_bid"), "did_not_bid reveal")
-        _v_input(mech, inp) if mech is not None else (_req(isinstance(inp, dict), "bad input"), validate_value(inp, ValueError))
+        _v_input(mech, params, inp) if mech is not None else (
+            _req(isinstance(inp, dict), "bad input"),
+            validate_value(inp, ValueError),
+        )
         validate_salt(salt)
         _req(commitment_of(inp, salt) == party.get("commitment"), "bad commitment")
         out[idx] = (inp, salt)
@@ -397,6 +454,8 @@ def _params(mech, result):
         return p
     if mech == "settle.v1":
         return {"unit": result["unit"]}
+    if mech == "overlap.v1":
+        return {"mode": result["mode"], "max_items": result["max_items"]}
     return {"candidates": result["candidates"], "pick": result["pick"]}
 
 
@@ -408,11 +467,12 @@ def _verify_certificate_fp(cert, *, pubkeys, reveals=None):
         _flip_auto(value, parties, result)
     if reveals is not None:
         _req(outcome != "VOID", "VOID reveals: use verify_commitments")
-        by_idx = _normalize(mech, reveals, parties)
+        params = _params(mech, result)
+        by_idx = _normalize(mech, params, reveals, parties)
         active = [p for p in parties if not p.get("did_not_bid")]
         _req(set(by_idx) == {p["index"] for p in active}, "reveals must cover active")
         ins, salts = [by_idx[p["index"]][0] for p in active], [by_idx[p["index"]][1] for p in active]
-        rec, _ = compute_result(mech, value["deal_id"], _params(mech, result), active, ins, salts)
+        rec, _ = compute_result(mech, value["deal_id"], params, active, ins, salts)
         _req(jcs_bytes(rec) == jcs_bytes(result), "result mismatch")
     return fp
 
@@ -429,5 +489,5 @@ def verify_commitments(cert, reveals, *, pubkeys=None):
         _verify_sig(value, pubkeys)
     if outcome == "COMPUTED" and mech == "flip.v1":
         _flip_auto(value, parties, result)
-    _req(_normalize(None, reveals, parties), "empty reveals")
+    _req(_normalize(None, None, reveals, parties), "empty reveals")
     return True

@@ -13,7 +13,12 @@ from redeal.verify import compute_result, verify_certificate, verify_commitments
 KEY = MLDSA65PrivateKey.from_seed_bytes(bytes(range(32)))
 PUB = "mldsa65:" + KEY.public_key().public_bytes_raw().hex()
 SALT = "aa" * 32
-_VEC = {"auction.v1": "auction_v1.json", "settle.v1": "settle_v1.json", "flip.v1": "flip_v1.json"}
+_VEC = {
+    "auction.v1": "auction_v1.json",
+    "settle.v1": "settle_v1.json",
+    "flip.v1": "flip_v1.json",
+    "overlap.v1": "overlap_v1.json",
+}
 
 
 def load(name):
@@ -736,3 +741,56 @@ def test_load_bundled_pubkey_and_fingerprint():
     assert verify_certificate(load("kms-smoke.json"), pubkeys=[pk]) is True
     with pytest.raises(ValueError, match="invalid ML-DSA-65 pubkey"):
         pubkey_fingerprint("mldsa65:bad")
+
+
+def test_verify_overlap_modes_replay_void_and_negatives():
+    for idx in (0, 3, 7):
+        cert, case = _case_cert("overlap.v1", idx, f"{10 + idx:02x}")
+        revs = [{"index": i, "input": inp, "salt": SALT} for i, inp in enumerate(case["inputs"])]
+        assert verify_certificate(cert, pubkeys=[PUB], reveals=revs) is True
+
+    # Negative mutations on tags mode (idx 7) and count mode (idx 3)
+    t_cert, _ = _case_cert("overlap.v1", 7, "77")
+    c_cert, _ = _case_cert("overlap.v1", 3, "33")
+    for mutate in (
+        lambda r: r.__setitem__("mode", []),  # unhashable mode -> ValueError
+        lambda r: r.__setitem__("mode", "bogus"),
+        lambda r: r.__setitem__("method", "other"),
+        lambda r: r.__setitem__("max_items", 0),
+        lambda r: r.__setitem__("max_items", True),
+        lambda r: r.__setitem__("overlap", 1),
+        lambda r: r.__setitem__("overlap_count", 99),
+        lambda r: r.__setitem__("matched_tags", list(reversed(r["matched_tags"]))),
+        lambda r: r.__setitem__("matched_tags", [r["matched_tags"][0], r["matched_tags"][0]]),
+        lambda r: r.__setitem__("matched_tags", ["AA" * 32, r["matched_tags"][1]]),
+        lambda r: r.__setitem__("extra", 1),
+    ):
+        bad = copy.deepcopy(t_cert)
+        mutate(bad["result"])
+        with pytest.raises(ValueError):
+            verify_certificate(sign(bad), pubkeys=[PUB])
+
+    bad_c = copy.deepcopy(c_cert)
+    bad_c["result"]["matched_tags"] = []
+    with pytest.raises(ValueError):
+        verify_certificate(sign(bad_c), pubkeys=[PUB])
+
+    # VOID and partial reveal verify_commitments work without params
+    t1, t2 = f"{1:064x}", f"{2:064x}"
+    v_cert = copy.deepcopy(t_cert)
+    v_cert.update(
+        {
+            "outcome": "VOID",
+            "result": None,
+            "void_flakers": [{"index": 1, "label": "party_b", "commitment": v_cert["parties"][1]["commitment"]}],
+            "properties": [],
+        }
+    )
+    v_cert["timing"].pop("reveals_closed_at")
+    v_signed = sign(v_cert)
+    assert verify_certificate(v_signed, pubkeys=[PUB]) is True
+    assert verify_commitments(v_signed, [{"index": 0, "input": {"tags": [t1, t2, f"{4:064x}"]}, "salt": SALT}], pubkeys=[PUB]) is True
+
+    # compute_result rejects invalid direct inputs/params
+    with pytest.raises(ValueError):
+        compute_result("overlap.v1", t_cert["deal_id"], {"mode": "exists", "max_items": 1}, t_cert["parties"], [{"tags": [t1, t2]}, {"tags": []}])

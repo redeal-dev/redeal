@@ -24,7 +24,7 @@ def test_jcs_vectors(name):
 
 @pytest.mark.parametrize(
     "name,mech",
-    [("auction_v1.json", "auction.v1"), ("settle_v1.json", "settle.v1")],
+    [("auction_v1.json", "auction.v1"), ("settle_v1.json", "settle.v1"), ("overlap_v1.json", "overlap.v1")],
 )
 def test_golden_mechanisms(name, mech):
     for case in load(name)["cases"]:

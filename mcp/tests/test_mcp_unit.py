@@ -588,3 +588,6 @@ def test_mcp_round1_security_and_protocol_regressions(tmp_path, monkeypatch):
     assert res_ver["pinned"] is True and len(res_ver["pubkey_fingerprints"]) == 1
     with pytest.raises(ValueError, match="deal_id mismatch"):
         disp_r2.call("redeal_verify_certificate", {"cert": cert_ok, "deal_id": "d_" + "ef" * 32})
+
+    create_schema = next(t for t in TOOL_DEFINITIONS if t["name"] == "redeal_create_deal")["inputSchema"]
+    assert "overlap.v1" in create_schema["properties"]["mechanism"]["enum"]
