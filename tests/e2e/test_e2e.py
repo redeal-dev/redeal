@@ -908,6 +908,7 @@ def test_discovery_surfaces_and_caddyfile():
         "auction.v1",
         "settle.v1",
         "flip.v1",
+        "overlap.v1",
         "VOID",
         "docs/redeal.dev.pubkey",
         "1,952",
@@ -952,6 +953,22 @@ def test_discovery_surfaces_and_caddyfile():
         ), host
         assert "try_files {path} {path}/index.html" in stripped, host
         assert "try_files {path} {path}/index.html /index.html" not in stripped, host
+        assert "request_body {" not in stripped, host
+        assert "@small path /v1/deals/*/commit /v1/deals/*/cancel" in stripped, host
+        assert "@reveal path /v1/deals/*/reveal" in stripped, host
+        assert (
+            "@default_body not path /v1/deals/*/commit /v1/deals/*/cancel /v1/deals/*/reveal"
+            in stripped
+        ), host
+        assert "max_size 4KiB" in _extract_caddy_subblock(
+            blocks[host], "request_body @small {"
+        ), host
+        assert "max_size 128KiB" in _extract_caddy_subblock(
+            blocks[host], "request_body @reveal {"
+        ), host
+        assert "max_size 64KiB" in _extract_caddy_subblock(
+            blocks[host], "request_body @default_body {"
+        ), host
 
     prod_stripped = [ln.strip() for ln in blocks["redeal.dev"]]
     assert 'X-Robots-Tag "noindex, nofollow"' not in prod_stripped
@@ -999,7 +1016,18 @@ def test_discovery_surfaces_and_caddyfile():
     assert 'X-Robots-Tag "noindex, nofollow"' in api_stripped
     assert "redir https://redeal.dev{uri} 308" in api_stripped
     assert not any(
-        ln.startswith(("handle ", "@v1", "@small", "log ")) for ln in api_stripped
+        ln.startswith(
+            (
+                "handle ",
+                "@v1",
+                "@small",
+                "@reveal",
+                "@default_body",
+                "request_body",
+                "log ",
+            )
+        )
+        for ln in api_stripped
     )
 
 
@@ -1070,3 +1098,158 @@ def test_homepage_http_and_portal_404s(live):
                 assert hdr_p.get("location") == "/"
     finally:
         h.stop()
+
+
+def test_overlap_v1_live_e2e(live):
+    _srv, client = live
+    t1, t2, t3 = f"{1:064x}", f"{2:064x}", f"{3:064x}"
+    salt = "aa" * 32
+
+    # Start a short-TTL VOID deal first so its 30s reveal window runs alongside the cases below.
+    v_deal = client.create_deal(
+        "overlap.v1",
+        [{"label": "alpha"}, {"label": "beta"}],
+        {"mode": "tags", "max_items": 10},
+        commit_ttl_s=10,
+        reveal_ttl_s=30,
+    )
+    vr0 = client.seal(
+        v_deal.deal_id,
+        v_deal.parties[0].invite_token,
+        {"tags": [t1, t2]},
+        expect={"mechanism": "overlap.v1", "mode": "tags", "max_items": 10},
+        salt=salt,
+    )
+    client.seal(
+        v_deal.deal_id,
+        v_deal.parties[1].invite_token,
+        {"tags": [t2, t3]},
+        expect={"mechanism": "overlap.v1", "mode": "tags", "max_items": 10},
+        salt=salt,
+    )
+    client.reveal(v_deal.deal_id, v_deal.parties[0].invite_token, vr0.input, vr0.salt)
+
+    # 1. exists / count / tags end-to-end with offline verification & replay
+    for mode, tags_a, tags_b, want in (
+        ("exists", [t1, t2], [t2, t3], {"overlap": True}),
+        ("count", [t1, t2, t3], [t2, t3], {"overlap": True, "overlap_count": 2}),
+        (
+            "tags",
+            [t1, t2],
+            [t2, t3],
+            {"overlap": True, "overlap_count": 1, "matched_tags": [t2]},
+        ),
+    ):
+        deal = client.create_deal(
+            "overlap.v1",
+            [{"label": "alpha"}, {"label": "beta"}],
+            {"mode": mode, "max_items": 100},
+            commit_ttl_s=60,
+            reveal_ttl_s=60,
+        )
+        r0 = client.seal(
+            deal.deal_id,
+            deal.parties[0].invite_token,
+            {"tags": tags_a},
+            expect={"mechanism": "overlap.v1", "mode": mode, "max_items": 100},
+            salt=salt,
+        )
+        r1 = client.seal(
+            deal.deal_id,
+            deal.parties[1].invite_token,
+            {"tags": tags_b},
+            expect={"mechanism": "overlap.v1", "mode": mode, "max_items": 100},
+            salt=salt,
+        )
+        client.reveal(deal.deal_id, deal.parties[1].invite_token, r1.input, r1.salt)
+        cert = client.wait_certificate(
+            deal.deal_id, deal.parties[0].invite_token, receipt=r0, timeout_s=15
+        )
+        assert (
+            verify_certificate(cert, pubkeys=pubkeys(client), reveals=[r0, r1]) is True
+        )
+        for k, v in want.items():
+            assert cert["result"][k] == v
+
+    # 2. >4 KiB reveal succeeds on overlap.v1 while >4 KiB reveal on auction.v1 hits 413
+    big_tags = [f"{i:064x}" for i in range(1, 101)]
+    ov_big = client.create_deal(
+        "overlap.v1",
+        [{"label": "a"}, {"label": "b"}],
+        {"mode": "count", "max_items": 200},
+        commit_ttl_s=60,
+        reveal_ttl_s=60,
+    )
+    rb0 = client.seal(
+        ov_big.deal_id,
+        ov_big.parties[0].invite_token,
+        {"tags": big_tags},
+        expect={"mechanism": "overlap.v1"},
+        salt=salt,
+    )
+    rb1 = client.seal(
+        ov_big.deal_id,
+        ov_big.parties[1].invite_token,
+        {"tags": big_tags[:10]},
+        expect={"mechanism": "overlap.v1"},
+        salt=salt,
+    )
+    assert len(json.dumps({"input": rb0.input, "salt": rb0.salt})) > 4096
+    client.reveal(ov_big.deal_id, ov_big.parties[1].invite_token, rb1.input, rb1.salt)
+    big_cert = client.wait_certificate(
+        ov_big.deal_id, ov_big.parties[0].invite_token, receipt=rb0, timeout_s=15
+    )
+    assert big_cert["result"]["overlap_count"] == 10
+
+    auc = client.create_deal(
+        "auction.v1",
+        [{"label": "a"}, {"label": "b"}],
+        {"direction": "reverse", "unit": "USD"},
+        commit_ttl_s=60,
+        reveal_ttl_s=60,
+    )
+    ar0 = client.seal(
+        auc.deal_id,
+        auc.parties[0].invite_token,
+        {"bid": 100},
+        expect={"mechanism": "auction.v1"},
+        salt=salt,
+    )
+    client.seal(
+        auc.deal_id,
+        auc.parties[1].invite_token,
+        {"bid": 200},
+        expect={"mechanism": "auction.v1"},
+        salt=salt,
+    )
+    port = int(client.base_url.rsplit(":", 1)[1])
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request(
+        "POST",
+        f"/v1/deals/{auc.deal_id}/reveal",
+        body=json.dumps(
+            {"input": ar0.input, "salt": ar0.salt, "pad": "x" * 4200}
+        ).encode(),
+        headers={
+            "Authorization": f"Bearer {auc.parties[0].invite_token}",
+            "Content-Type": "application/json",
+        },
+    )
+    assert conn.getresponse().status == 413
+    conn.close()
+
+    # 3. Verify overlap.v1 VOID certificate & partial commitment
+    v_final = wait_state(
+        client, v_deal.deal_id, v_deal.creator_token, {"VOID"}, timeout_s=120
+    )
+    assert v_final.state == "VOID"
+    v_cert = client.wait_certificate(
+        v_deal.deal_id, v_deal.creator_token, auto_reveal=False, timeout_s=30
+    )
+    assert v_cert["outcome"] == "VOID"
+    assert v_cert["result"] is None
+    assert [f["index"] for f in v_cert["void_flakers"]] == [1]
+    assert verify_certificate(v_cert, pubkeys=pubkeys(client)) is True
+    assert (
+        verify_commitments(v_cert, [vr0.to_reveal()], pubkeys=pubkeys(client)) is True
+    )

@@ -8,15 +8,16 @@ Mechanisms (pure deterministic `i64` integer math, zero AI/ML, zero floats):
 - `auction.v1`: First-price sealed-bid reverse RFQs and forward auctions (`bound`, `min_commits` partial quorum; losing bids stay hidden forever).
 - `settle.v1`: Double-blind bilateral midpoint price negotiation for `buyer` and `seller` bounds (splits overlap at the midpoint or returns `no_deal` without disclosing walk-away bounds).
 - `flip.v1`: Self-verifying commit-reveal multi-party coinflip and random audit sampling (`candidates`, `pick`, Fisher-Yates over combined nonces; publishes `result.reveals[]` nonces and salts inside `cert_json`).
+- `overlap.v1`: Two-party sealed set intersection over sorted unique 64-hex tags (`mode`: `exists` | `count` | `tags`, `max_items` `1..=1000`; non-matching tags stay hidden forever).
 - `VOID` certificates: Signed proof naming any active party that committed and failed to reveal before `reveal_deadline`.
 
-Trust boundary: Redeal never holds funds, never enforces payment, and never arbitrates off-protocol disputes. Private `auction.v1` bids and `settle.v1` bounds/salts live strictly in zeroized process RAM during `REVEALING` and never touch SQLite, WAL, logs, or backups. Because openings briefly exist in live server RAM during `REVEALING`, the live server operator is trusted not to inspect memory, censor reveals, or collude before `REVEALING` closes. Transport prefers TLS 1.3 `X25519MLKEM768`.
+Trust boundary: Redeal never holds funds, never enforces payment, and never arbitrates off-protocol disputes. Private `auction.v1` bids, `settle.v1` bounds, `overlap.v1` tag lists, and salts live strictly in zeroized process RAM during `REVEALING` and never touch SQLite, WAL, logs, or backups (`overlap.v1` writes `matched_tags` into `cert_json` only when `mode == "tags"`). Because openings briefly exist in live server RAM during `REVEALING`, the live server operator is trusted not to inspect memory, censor reveals, or collude before `REVEALING` closes. Transport prefers TLS 1.3 `X25519MLKEM768`.
 
 Out-of-band key pinning: `uvx redeal verify cert.json` and `uvx redeal-mcp` bundle `redeal.dev`'s `ML-DSA-65` public key and verify its decoded 1,952-byte SHA-256 fingerprint (`sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159`) rather than trusting live `/v1/status` fetches. Pass `--pubkey` or `--pubkey-file` for self-hosted servers.
 
 ## Docs
 
-- [Agent Skill Guide](https://redeal.dev/skill.md): Copy-paste `uvx redeal` workflow for `auction.v1`, `settle.v1`, and `flip.v1`, `--expect-*` safety checks, untrusted-metadata rules, and offline verification.
+- [Agent Skill Guide](https://redeal.dev/skill.md): Copy-paste `uvx redeal` workflow for `auction.v1`, `settle.v1`, `flip.v1`, and `overlap.v1`, `--expect-*` safety checks, untrusted-metadata rules, and offline verification.
 - [OpenAPI 3.1 Specification](https://redeal.dev/openapi.json): Complete HTTP schema for the 7 `/v1/` endpoints and closed error catalog.
 - [Pinned Production Public Key](https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey): Single-line `mldsa65:<3904 hex>` production signing key (raw-key SHA-256 `sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159`).
 

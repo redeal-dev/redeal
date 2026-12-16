@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Redeal v2 API",
-    "version": "2.2.0",
+    "version": "2.3.0",
     "description": "Sealed clearinghouse: create deals, commit, reveal, long-poll for transitions, and fetch signed certificates."
   },
   "servers": [
@@ -408,7 +408,8 @@
             "enum": [
               "auction.v1",
               "settle.v1",
-              "flip.v1"
+              "flip.v1",
+              "overlap.v1"
             ]
           },
           "parties": {
@@ -573,7 +574,8 @@
             "enum": [
               "auction.v1",
               "settle.v1",
-              "flip.v1"
+              "flip.v1",
+              "overlap.v1"
             ]
           },
           "params": {

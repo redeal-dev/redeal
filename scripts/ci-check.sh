@@ -225,10 +225,10 @@ def count_rs(paths):
 def count_plain(paths):
     return sum(1 for p in paths for line in open(p, encoding='utf-8') if eff(line))
 checks = [
-    ("engine/src", count_rs(sorted(glob.glob('engine/src/**/*.rs', recursive=True))), 1280),
-    ("server/src", count_rs(sorted(glob.glob('server/src/**/*.rs', recursive=True))), 2350),
-    ("python/redeal", count_plain(sorted(glob.glob('python/redeal/**/*.py', recursive=True))), 1250),
-    ("mcp/redeal_mcp", count_plain(sorted(glob.glob('mcp/redeal_mcp/**/*.py', recursive=True))), 1200),
+    ("engine/src", count_rs(sorted(glob.glob('engine/src/**/*.rs', recursive=True))), 1450),
+    ("server/src", count_rs(sorted(glob.glob('server/src/**/*.rs', recursive=True))), 2450),
+    ("python/redeal", count_plain(sorted(glob.glob('python/redeal/**/*.py', recursive=True))), 1400),
+    ("mcp/redeal_mcp", count_plain(sorted(glob.glob('mcp/redeal_mcp/**/*.py', recursive=True))), 1250),
 ]
 bad = 0
 for name, n, ceil in checks:

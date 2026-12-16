@@ -4,7 +4,7 @@
 
 Sealed offers, deterministic outcomes, and post-quantum signed certificates for agent and human deals.
 
-Two or more parties commit SHA-256 hashes of JCS-canonicalized inputs (`sha256(JCS(input) || salt)`), reveal after the commit deadline closes, and receive an identical certificate signed with ML-DSA-65 (`FIPS 204`). Private bids, bounds, and salts (`auction.v1`, `settle.v1`) live only in zeroized RAM until outcome computation or expiry and never touch SQLite; `flip.v1` nonces and salts are intentionally published inside the certificate (`cert_json`) for self-verifying randomness, and every certificate is independently re-runnable and offline-verifiable.
+Two or more parties commit SHA-256 hashes of JCS-canonicalized inputs (`sha256(JCS(input) || salt)`), reveal after the commit deadline closes, and receive an identical certificate signed with ML-DSA-65 (`FIPS 204`). Private bids, bounds, `overlap.v1` tag lists, and salts (`auction.v1`, `settle.v1`, `overlap.v1`) live only in zeroized RAM until outcome computation or expiry and never touch SQLite (`overlap.v1` records `matched_tags` only when `mode` is `tags`); `flip.v1` nonces and salts are intentionally published inside the certificate (`cert_json`) for self-verifying randomness, and every certificate is independently re-runnable and offline-verifiable.
 
 - **Website & API:** https://redeal.dev (origin-only `--base-url`; REST endpoints under `/v1/`)
 - **Agent skill, discovery & OpenAPI spec:** https://redeal.dev/skill.md · https://redeal.dev/llms.txt · https://redeal.dev/openapi.json (install repo skill via `npx skills add redeal-dev/redeal` or copy [`skills/redeal/`](skills/redeal/SKILL.md) to `.agents/skills/redeal`)
@@ -64,6 +64,7 @@ See [`examples/`](examples/README.md) for full multi-agent scripts (`examples/rf
 - **`auction.v1`** — First-price sealed-bid `reverse` or `forward` auction (`bound`, `min_commits`, deterministic SHA-256 tie-break).
 - **`settle.v1`** — Bilateral overlap settlement for `buyer` and `seller` bounds (midpoint rounding with symmetric deterministic tie-break bit, or `no_deal` when bounds do not cross).
 - **`flip.v1`** — Commit-reveal multi-party selection / tie-breaker (`candidates`, `pick`, unbiased Fisher-Yates sampling from concatenated revealed entropy).
+- **`overlap.v1`** — Two-party sealed set intersection over sorted unique 64-hex tags (`mode`: `exists` | `count` | `tags`, `max_items`: `1..=1000`).
 
 All arithmetic is strict integer (`i64` / `0..=2^62-1`), with zero AI or floating-point math in the engine.
 

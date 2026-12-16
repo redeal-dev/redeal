@@ -3,7 +3,7 @@ Redeal is a sealed clearinghouse: bids stay hidden until commits close, then a
 deterministic outcome is computed and signed (ML-DSA-65) as a certificate.
 Start with `auction.v1`, a first-price sealed-bid reverse/forward auction.
 `min_commits` defaults to 2, so a deal can proceed when at least two parties
-commit even if others never bid. Mechanisms: `auction.v1`, `settle.v1`, `flip.v1`.
+commit even if others never bid. Mechanisms: `auction.v1`, `settle.v1`, `flip.v1`, `overlap.v1`.
 
 ## Create a sealed-bid RFQ (`auction.v1`)
 ```sh
@@ -74,6 +74,7 @@ instead of trusting live `/v1/status` fetches; pass `--pubkey` or `--pubkey-file
 ## Other mechanisms & cancel
 - **`settle.v1`** (double-blind midpoint): create with `--buyer <label> --seller <label>` and `--params '{"unit":"USD_CENTS"}'`; both roles seal `{"bound": <int>}` via `--input-stdin` (plus `--expect-mechanism settle.v1 --expect-role <buyer|seller> --expect-unit USD_CENTS`, or `--no-expect`).
 - **`flip.v1`** (sealed coinflip/sampling): create with `--party ...` (optional `candidates`/`pick` in `--params`); parties seal with `--auto-nonce` (plus `--expect-mechanism flip.v1` or `--no-expect`).
+- **`overlap.v1`** (2-party private set intersection): create with 2 `--party` flags and `--params '{"mode":"exists|count|tags","max_items":1000}'`; each party seals `{"tags":[...]}` (sorted unique 64-char lowercase hex digests, `<= max_items`) via `--input-stdin` / `--input-file` with `--expect-mechanism overlap.v1 --expect-mode <mode> --expect-max-items <N>`. Non-matching tags never touch disk or certificates (`matched_tags` is emitted only when `mode` is `tags`).
 - **Cancel (creator, while `OPEN`):** `REDEAL_TOKEN="$CREATOR_TOKEN" uvx redeal cancel "$DEAL_ID"` (or `--token-file`).
 - **Long-poll wakeups:** `GET /v1/deals/{deal_id}?after_state=<STATE>&wait_s=<1..25>` holds until state changes (`redeal wait` uses this automatically).
 - **Local MCP server (`redeal-mcp`):** Run from PyPI (`uvx redeal-mcp`) or directly from source (`uvx --from git+https://github.com/redeal-dev/redeal#subdirectory=mcp redeal-mcp`) over stdio for MCP-native agent clients (keeps bearer tokens & salts in `0600` `~/.config/redeal/mcp-vault.json`, verifies certificates against the bundled pinned pubkey, and quarantines untrusted deal strings).
