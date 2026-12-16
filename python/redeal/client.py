@@ -1,6 +1,5 @@
 """Redeal Python SDK client (spec 8.1)."""
 
-import itertools
 import math
 import secrets
 import time
@@ -8,7 +7,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
-from .jcs import MAX_BID, commitment_of, is_lower_hex, jcs_bytes, parse_strict, validate_salt
+from .jcs import MAX_BID, commitment_of, is_lower_hex, jcs_bytes, parse_strict, validate_overlap_input, validate_salt
 
 _KEYS = "mechanism item terms_hash external_ref parties_count min_commits role unit direction bound pick candidates min_reveal_ttl_s mode max_items".split()  # noqa: SIM905
 
@@ -148,19 +147,8 @@ def _retry_after(headers):
 
 def _validate_input(mech, value, params=None):
     if mech == "overlap.v1":
-        if not isinstance(value, dict) or set(value) != {"tags"}:
-            raise ValueError("overlap.v1 input must be exactly {tags}")
-        tags = value["tags"]
-        limit = (params or {}).get("max_items", 1000)
-        if type(limit) is not int or not 1 <= limit <= 1000:
-            raise ValueError("max_items must be an integer in 1..1000")
-        if not isinstance(tags, list) or len(tags) > limit:
-            raise ValueError(f"tags must be a list of at most {limit} items")
-        if not all(is_lower_hex(t, 32, 32) for t in tags):
-            raise ValueError("each tag must be 64 lowercase hex chars")
-        if any(a >= b for a, b in itertools.pairwise(tags)):
-            raise ValueError("tags must be strictly ascending and unique")
-        return value
+        limit = 1000 if params is None else params.get("max_items")
+        return validate_overlap_input(value, limit)
     name = {"auction.v1": "bid", "settle.v1": "bound", "flip.v1": "nonce"}.get(mech)
     if name is None:
         raise ValueError(f"unknown mechanism: {mech}")

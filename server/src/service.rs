@@ -226,13 +226,22 @@ pub struct RamStore {
     pub deals: HashMap<String, ActiveDealRam>,
     pub total_bytes: usize,
     pub overlap_bytes: usize,
+    pub reserved_total: usize,
+    pub reserved_overlap: usize,
 }
 
 impl RamStore {
     pub fn can_admit(&self, is_overlap: bool, new_bytes: usize) -> bool {
-        self.total_bytes.saturating_add(new_bytes) <= MAX_ACTIVE_RAM_BYTES
+        self.total_bytes
+            .saturating_add(self.reserved_total)
+            .saturating_add(new_bytes)
+            <= MAX_ACTIVE_RAM_BYTES
             && (!is_overlap
-                || self.overlap_bytes.saturating_add(new_bytes) <= MAX_OVERLAP_RAM_BYTES)
+                || self
+                    .overlap_bytes
+                    .saturating_add(self.reserved_overlap)
+                    .saturating_add(new_bytes)
+                    <= MAX_OVERLAP_RAM_BYTES)
     }
 
     pub fn insert_reveal(
@@ -278,6 +287,54 @@ impl RamStore {
             self.overlap_bytes = self.overlap_bytes.saturating_sub(dropped);
         }
         Some(removed)
+    }
+}
+
+/// RAII reservation across `save_deal().await` so concurrent non-completing
+/// reveals across distinct shards cannot overshoot RAM limits.
+struct RamReservation {
+    ram: Arc<Mutex<RamStore>>,
+    is_overlap: bool,
+    bytes: usize,
+    armed: bool,
+}
+
+impl RamReservation {
+    fn try_acquire(ram: &Arc<Mutex<RamStore>>, is_overlap: bool, bytes: usize) -> Option<Self> {
+        let mut store = ram.lock().unwrap_or_else(|e| e.into_inner());
+        if !store.can_admit(is_overlap, bytes) {
+            return None;
+        }
+        store.reserved_total = store.reserved_total.saturating_add(bytes);
+        if is_overlap {
+            store.reserved_overlap = store.reserved_overlap.saturating_add(bytes);
+        }
+        Some(RamReservation {
+            ram: ram.clone(),
+            is_overlap,
+            bytes,
+            armed: true,
+        })
+    }
+
+    fn release_from(&mut self, store: &mut RamStore) {
+        if self.armed {
+            store.reserved_total = store.reserved_total.saturating_sub(self.bytes);
+            if self.is_overlap {
+                store.reserved_overlap = store.reserved_overlap.saturating_sub(self.bytes);
+            }
+            self.armed = false;
+        }
+    }
+}
+
+impl Drop for RamReservation {
+    fn drop(&mut self) {
+        if self.armed {
+            let ram = Arc::clone(&self.ram);
+            let mut store = ram.lock().unwrap_or_else(|e| e.into_inner());
+            self.release_from(&mut store);
+        }
     }
 }
 
@@ -677,15 +734,13 @@ impl AppState {
         {
             let mut store = self.ram_lock();
             if kind == SigningKind::Void {
-                {
-                    let entry = store.deals.entry(deal_id.clone()).or_default();
-                    entry.is_overlap = deal.mechanism == Mechanism::OverlapV1;
-                    entry.void_initiated = true;
-                }
                 store.clear_reveals(&deal_id);
             }
             let entry = store.deals.entry(deal_id.clone()).or_default();
             entry.is_overlap = deal.mechanism == Mechanism::OverlapV1;
+            if kind == SigningKind::Void {
+                entry.void_initiated = true;
+            }
             if let Some(existing) = entry.signing {
                 let joined = existing == SigningKind::Computed && kind == SigningKind::Computed;
                 if joined {
@@ -1177,9 +1232,14 @@ impl AppState {
             0
         };
         let new_bytes = input.jcs_len().saturating_add(salt_len);
-        if !already && !completes && !self.ram_lock().can_admit(is_overlap, new_bytes) {
-            return Err(ApiError::rate_limited(5));
-        }
+        let mut reservation = if !already && !completes {
+            Some(
+                RamReservation::try_acquire(&self.ram, is_overlap, new_bytes)
+                    .ok_or_else(|| ApiError::rate_limited(5))?,
+            )
+        } else {
+            None
+        };
         for p in &mut deal.parties {
             if p.index == idx {
                 p.ever_revealed = true;
@@ -1196,9 +1256,13 @@ impl AppState {
         input.write_jcs(&mut input_jcs);
         let salt =
             (deal.mechanism == Mechanism::FlipV1).then(|| Zeroizing::from(salt_hex.to_string()));
-        let ram_len_after =
-            self.ram_lock()
-                .insert_reveal(deal_id, is_overlap, idx, RamReveal { input_jcs, salt });
+        let ram_len_after = {
+            let mut store = self.ram_lock();
+            if let Some(res) = reservation.as_mut() {
+                res.release_from(&mut store);
+            }
+            store.insert_reveal(deal_id, is_overlap, idx, RamReveal { input_jcs, salt })
+        };
         if ram_len_after < active {
             return Ok(ack_of(&deal));
         }
@@ -2000,5 +2064,92 @@ mod tests {
         state.ram_remove("d_dummy2");
         assert_eq!(state.ram_lock().total_bytes, 0);
         assert_eq!(state.ram_lock().overlap_bytes, 0);
+
+        // 3. Global 32 MiB MAX_ACTIVE_RAM_BYTES rejects non-completing auction.v1
+        // reveal (ever_revealed stays false) while completing auction.v1 succeeds,
+        // and RamReservation blocks concurrent cross-shard overshoot & releases on Drop.
+        let a2_out = state.create_deal(&a_req).await.expect("ac2");
+        for p in &a2_out.parties {
+            state
+                .commit(
+                    &a2_out.deal_id,
+                    auth_of(&state, &a2_out.deal_id, &p.invite_token).await,
+                    &parse(format!(r#"{{"commitment":"{a_cm}"}}"#).as_bytes()).expect("cb"),
+                )
+                .await
+                .expect("commit a2");
+        }
+        {
+            let mut s = state.ram_lock();
+            s.insert_reveal(
+                "d_global_fill",
+                false,
+                0,
+                RamReveal {
+                    input_jcs: Zeroizing::new(vec![b'g'; MAX_ACTIVE_RAM_BYTES - 5]),
+                    salt: None,
+                },
+            );
+        }
+        let g_err = state
+            .reveal(
+                &a2_out.deal_id,
+                auth_of(&state, &a2_out.deal_id, &a2_out.parties[0].invite_token).await,
+                &a_rev,
+            )
+            .await
+            .expect_err("32 MiB global ceiling blocks non-completing auction reveal");
+        assert_eq!(g_err.status, 429);
+        assert!(
+            !state
+                .db
+                .load(&a2_out.deal_id)
+                .await
+                .expect("db")
+                .expect("d")
+                .parties[0]
+                .ever_revealed
+        );
+        state.ram_remove("d_global_fill");
+        state
+            .reveal(
+                &a2_out.deal_id,
+                auth_of(&state, &a2_out.deal_id, &a2_out.parties[0].invite_token).await,
+                &a_rev,
+            )
+            .await
+            .expect("a2 p0");
+        {
+            let mut s = state.ram_lock();
+            s.insert_reveal(
+                "d_global_fill2",
+                false,
+                0,
+                RamReveal {
+                    input_jcs: Zeroizing::new(vec![b'g'; MAX_ACTIVE_RAM_BYTES]),
+                    salt: None,
+                },
+            );
+        }
+        let ack_a2 = state
+            .reveal(
+                &a2_out.deal_id,
+                auth_of(&state, &a2_out.deal_id, &a2_out.parties[1].invite_token).await,
+                &a_rev,
+            )
+            .await
+            .expect("completing auction reveal bypasses global cap");
+        assert_eq!(ack_a2.state, "CERTIFIED");
+        state.ram_remove("d_global_fill2");
+
+        // Reservation blocks concurrent second admission and releases on drop.
+        {
+            let res = RamReservation::try_acquire(&state.ram, true, MAX_OVERLAP_RAM_BYTES - 5)
+                .expect("first reservation");
+            assert!(RamReservation::try_acquire(&state.ram, true, 10).is_none());
+            drop(res);
+            assert_eq!(state.ram_lock().reserved_total, 0);
+            assert_eq!(state.ram_lock().reserved_overlap, 0);
+        }
     }
 }

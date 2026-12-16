@@ -8,7 +8,16 @@ import struct
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
 
-from .jcs import MAX_BID, commitment_of, is_lower_hex, jcs_bytes, parse_strict, validate_salt, validate_value
+from .jcs import (
+    MAX_BID,
+    commitment_of,
+    is_lower_hex,
+    jcs_bytes,
+    parse_strict,
+    validate_overlap_input,
+    validate_salt,
+    validate_value,
+)
 
 _PROPS = {
     "auction.v1": ["sealed_bidding"],
@@ -409,12 +418,7 @@ def _flip_auto(cert, parties, result):
 def _v_input(mech, params, inp):
     _req(isinstance(inp, dict), "bad input")
     if mech == "overlap.v1":
-        _req(set(inp) == {"tags"}, "bad input keys")
-        max_items = (params or {}).get("max_items")
-        _req(type(max_items) is int and 1 <= max_items <= 1000, "bad max_items")
-        tags = inp["tags"]
-        _req(isinstance(tags, list) and len(tags) <= max_items, "bad tags")
-        _req(all(is_lower_hex(t, 32, 32) for t in tags) and all(a < b for a, b in itertools.pairwise(tags)), "bad tags order")
+        validate_overlap_input(inp, (params or {}).get("max_items"))
         return
     key = {"auction.v1": "bid", "settle.v1": "bound", "flip.v1": "nonce"}[mech]
     _req(set(inp) == {key}, "bad input keys")

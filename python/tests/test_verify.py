@@ -775,6 +775,41 @@ def test_verify_overlap_modes_replay_void_and_negatives():
     with pytest.raises(ValueError):
         verify_certificate(sign(bad_c), pubkeys=[PUB])
 
+    # Negative mutations on exists result, inconsistent count/overlap, and invalid party shapes
+    e_cert, _ = _case_cert("overlap.v1", 0, "11")
+    for mutate in (
+        lambda r: r.__setitem__("overlap_count", 1),
+        lambda r: r.__setitem__("matched_tags", []),
+    ):
+        bad_e = copy.deepcopy(e_cert)
+        mutate(bad_e["result"])
+        with pytest.raises(ValueError):
+            verify_certificate(sign(bad_e), pubkeys=[PUB])
+
+    bad_mismatch = copy.deepcopy(c_cert)
+    bad_mismatch["result"]["overlap"] = True
+    bad_mismatch["result"]["overlap_count"] = 0
+    with pytest.raises(ValueError):
+        verify_certificate(sign(bad_mismatch), pubkeys=[PUB])
+
+    bad_3p = copy.deepcopy(e_cert)
+    bad_3p["parties"].append({"index": 2, "label": "c", "commitment": "sha256:" + "33" * 32})
+    with pytest.raises(ValueError):
+        verify_certificate(sign(bad_3p), pubkeys=[PUB])
+
+    bad_dnb = copy.deepcopy(e_cert)
+    bad_dnb["parties"][0] = {"index": 0, "label": "party_a", "did_not_bid": True}
+    with pytest.raises(ValueError):
+        verify_certificate(sign(bad_dnb), pubkeys=[PUB])
+
+    bad_role = copy.deepcopy(e_cert)
+    bad_role["parties"][0]["role"] = "buyer"
+    with pytest.raises(ValueError):
+        verify_certificate(sign(bad_role), pubkeys=[PUB])
+
+    with pytest.raises(ValueError):
+        compute_result("overlap.v1", t_cert["deal_id"], {"mode": "bogus", "max_items": 5}, t_cert["parties"], [{"tags": []}, {"tags": []}])
+
     # VOID and partial reveal verify_commitments work without params
     t1, t2 = f"{1:064x}", f"{2:064x}"
     v_cert = copy.deepcopy(t_cert)

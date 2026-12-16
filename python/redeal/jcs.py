@@ -1,6 +1,7 @@
 """Strict integer-only JSON parser and RFC 8785 JCS (spec 3.1)."""
 
 import hashlib
+import itertools
 import json
 import re
 
@@ -150,6 +151,21 @@ def validate_salt(salt):
     if not is_lower_hex(salt, 16, 64):
         raise ValueError("salt must be lowercase hex encoding 16..64 bytes")
     return salt
+
+
+def validate_overlap_input(value, max_items):
+    if type(max_items) is not int or not 1 <= max_items <= 1000:
+        raise ValueError("max_items must be an integer in 1..1000")
+    if not isinstance(value, dict) or set(value) != {"tags"}:
+        raise ValueError("overlap.v1 input must be exactly {tags}")
+    tags = value["tags"]
+    if not isinstance(tags, list) or len(tags) > max_items:
+        raise ValueError(f"tags must be a list of at most {max_items} items")
+    if not all(is_lower_hex(t, 32, 32) for t in tags):
+        raise ValueError("each tag must be 64 lowercase hex chars")
+    if any(a >= b for a, b in itertools.pairwise(tags)):
+        raise ValueError("tags must be strictly ascending and unique")
+    return value
 
 
 def commitment_of(value, salt_hex):

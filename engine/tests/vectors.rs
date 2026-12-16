@@ -1203,6 +1203,48 @@ fn overlap_negative_and_jcs_len() {
     }
     let ok_p = parse(br#"{"mode":"count","max_items":2}"#).expect("okp");
     let norm = validate_params(Mechanism::OverlapV1, &specs, &ok_p).expect("norm");
+    let item_p = validate_params(
+        Mechanism::OverlapV1,
+        &specs,
+        &parse(br#"{"mode":"exists","max_items":2,"item":"conflict check"}"#).expect("ip"),
+    )
+    .expect("item ok");
+    assert_eq!(
+        item_p.get("item").and_then(|v| v.as_str()),
+        Some("conflict check")
+    );
+    for bad_item in ["", "   ", "bad\x07item", "bad\u{202e}item"] {
+        let raw = format!(
+            r#"{{"mode":"exists","max_items":2,"item":{}}}"#,
+            CanonValue::string(bad_item)
+                .to_jcs()
+                .iter()
+                .map(|&b| b as char)
+                .collect::<String>()
+        );
+        assert_eq!(
+            validate_params(
+                Mechanism::OverlapV1,
+                &specs,
+                &parse(raw.as_bytes()).expect("p")
+            )
+            .err(),
+            Some(EngineError::InvalidParams)
+        );
+    }
+    let long_item = format!(
+        r#"{{"mode":"exists","max_items":2,"item":"{}"}}"#,
+        "x".repeat(257)
+    );
+    assert_eq!(
+        validate_params(
+            Mechanism::OverlapV1,
+            &specs,
+            &parse(long_item.as_bytes()).expect("li")
+        )
+        .err(),
+        Some(EngineError::InvalidParams)
+    );
     let t1 = "00".repeat(31) + "01";
     let t2 = "00".repeat(31) + "02";
     let t3 = "00".repeat(31) + "03";

@@ -792,6 +792,16 @@ fn overlap_v1_caps_and_ratelimit_e2e() {
     let in_b = parse(in_b_json.as_bytes()).expect("in_b");
     let cm_a = commitment(&in_a, &salt).expect("cma");
     let cm_b = commitment(&in_b, &salt).expect("cmb");
+    // >4 KiB /commit on overlap.v1 is rejected with 413 PAYLOAD_TOO_LARGE (!is_reveal stays 4 KiB).
+    let commit_over_4k = format!(r#"{{"commitment":"{cm_a}","pad":"{}"}}"#, "x".repeat(4200));
+    let (sc_big, bc_big) = post_json(
+        srv.port,
+        &format!("/v1/deals/{}/commit", oc.deal_id),
+        Some(&oc.invites[0]),
+        commit_over_4k.as_bytes(),
+    );
+    assert_eq!(sc_big, 413);
+    assert_eq!(jerr(&bc_big), "PAYLOAD_TOO_LARGE");
     assert_eq!(commit(srv.port, &oc.deal_id, &oc.invites[0], &cm_a).0, 200);
     assert_eq!(commit(srv.port, &oc.deal_id, &oc.invites[1], &cm_b).0, 200);
 
