@@ -25,7 +25,7 @@ if [ -d python/redeal ]; then
   if [ -z "$RUFF" ]; then
     err "BLOCKED: ruff missing (PATH or .venv/bin/ruff)"
   else
-    "$RUFF" format --check python/redeal examples mcp || err "ruff format --check"
+    "$RUFF" format --check python/redeal tests/e2e examples mcp || err "ruff format --check"
     "$RUFF" check python/redeal python/tests vectors/reference.py tests/e2e examples mcp || err "ruff check"
   fi
 fi

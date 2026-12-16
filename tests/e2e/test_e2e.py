@@ -593,14 +593,7 @@ def test_cli_live_flow(live, tmp_path):
 
 def _run_example(script, args, extra_env=None):
     env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, "python"))
-    for var in (
-        "REDEAL_URL",
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "LLM_API_KEY",
-        "NO_COLOR",
-    ):
-        env.pop(var, None)
+    env.pop("REDEAL_URL", None)
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
@@ -1032,7 +1025,12 @@ def test_homepage_http_and_portal_404s(live):
         assert 'href="/d/' not in html and 'href="/c/' not in html
         assert not re.search(r"/v1/certificates/c_[0-9a-f]{64}", html)
         assert "agent_market" not in html and "terminal" not in html
-        for link in ('href="#quickstart"', 'href="/skill.md"', 'href="/openapi.json"', 'href="/llms.txt"'):
+        for link in (
+            'href="#quickstart"',
+            'href="/skill.md"',
+            'href="/openapi.json"',
+            'href="/llms.txt"',
+        ):
             assert link in html, link
         raw_pk = (
             pathlib.Path(ROOT, "docs", "redeal.dev.pubkey")
