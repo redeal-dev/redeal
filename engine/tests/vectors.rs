@@ -125,6 +125,11 @@ fn flip_golden() {
 }
 
 #[test]
+fn overlap_golden() {
+    run_mechanism("overlap_v1.json", Mechanism::OverlapV1);
+}
+
+#[test]
 fn mldsa_kat_and_spki() {
     let kat = load("mldsa65-kat.json");
     let seed_vec = decode_hex_lower(&text(&kat, "seed_hex")).unwrap_or_default();
@@ -300,10 +305,16 @@ fn validation_boundaries_and_settle_bit1() {
     assert!(decode_salt(&"aa".repeat(15)).is_err());
     assert!(validate_input(
         Mechanism::AuctionV1,
+        &CanonValue::Null,
         &parse(br#"{"bid":4611686018427387904}"#).expect("j")
     )
     .is_err());
-    assert!(validate_input(Mechanism::FlipV1, &parse(br#"{"nonce":"AA"}"#).expect("j")).is_err());
+    assert!(validate_input(
+        Mechanism::FlipV1,
+        &CanonValue::Null,
+        &parse(br#"{"nonce":"AA"}"#).expect("j")
+    )
+    .is_err());
 
     let p = vec![
         ComputeParty {
@@ -1082,7 +1093,7 @@ fn duplicate_keys_and_deal_id_guards() {
         CanonField::new("bid", CanonValue::int(20)),
     ]);
     assert_eq!(
-        validate_input(Mechanism::AuctionV1, &dup_input).err(),
+        validate_input(Mechanism::AuctionV1, &CanonValue::Null, &dup_input).err(),
         Some(EngineError::InvalidInput)
     );
 
@@ -1141,4 +1152,122 @@ fn duplicate_keys_and_deal_id_guards() {
         flip_entropy(deal_id, &[oversized_nonce.as_str()]).err(),
         Some(EngineError::InvalidInput)
     );
+}
+
+#[test]
+fn overlap_negative_and_jcs_len() {
+    let two = parse(br#"[{"label":"a"},{"label":"b"}]"#)
+        .expect("p")
+        .as_array()
+        .expect("a")
+        .to_vec();
+    let specs = validate_parties(Mechanism::OverlapV1, &two).expect("2 parties");
+    assert_eq!(
+        validate_parties(
+            Mechanism::OverlapV1,
+            parse(br#"[{"label":"a"},{"label":"b"},{"label":"c"}]"#)
+                .expect("3")
+                .as_array()
+                .expect("arr")
+        )
+        .err(),
+        Some(EngineError::InvalidParams)
+    );
+    assert_eq!(
+        validate_parties(
+            Mechanism::OverlapV1,
+            parse(br#"[{"label":"a","role":"buyer"},{"label":"b"}]"#)
+                .expect("r")
+                .as_array()
+                .expect("arr")
+        )
+        .err(),
+        Some(EngineError::RoleNotAllowed)
+    );
+    for bad_p in [
+        r#"{}"#,
+        r#"{"mode":"all","max_items":10}"#,
+        r#"{"mode":"exists","max_items":0}"#,
+        r#"{"mode":"exists","max_items":1001}"#,
+        r#"{"mode":"exists","max_items":10,"extra":1}"#,
+    ] {
+        assert_eq!(
+            validate_params(
+                Mechanism::OverlapV1,
+                &specs,
+                &parse(bad_p.as_bytes()).expect("p")
+            )
+            .err(),
+            Some(EngineError::InvalidParams)
+        );
+    }
+    let ok_p = parse(br#"{"mode":"count","max_items":2}"#).expect("okp");
+    let norm = validate_params(Mechanism::OverlapV1, &specs, &ok_p).expect("norm");
+    let t1 = "00".repeat(31) + "01";
+    let t2 = "00".repeat(31) + "02";
+    let t3 = "00".repeat(31) + "03";
+    for bad_in in [
+        format!(r#"{{"tags":["{t2}","{t1}"]}}"#),
+        format!(r#"{{"tags":["{t1}","{t1}"]}}"#),
+        format!(r#"{{"tags":["{}"]}}"#, "AA".repeat(32)),
+        format!(r#"{{"tags":["{}"]}}"#, "aa".repeat(31)),
+        format!(r#"{{"tags":["{}"]}}"#, "aa".repeat(33)),
+        format!(r#"{{"tags":["{t1}","{t2}","{t3}"]}}"#),
+        r#"{"tags":[1]}"#.to_string(),
+        format!(r#"{{"tags":["{t1}"],"extra":1}}"#),
+    ] {
+        assert_eq!(
+            validate_input(
+                Mechanism::OverlapV1,
+                &norm,
+                &parse(bad_in.as_bytes()).expect("in")
+            )
+            .err(),
+            Some(EngineError::InvalidInput)
+        );
+    }
+    let deal_id = "d_41c9e072ab1388f01234567890abcdef41c9e072ab1388f01234567890abcdef";
+    let parties = vec![
+        ComputeParty {
+            index: 0,
+            label: "a".into(),
+            commitment: format!("sha256:{}", "11".repeat(32)),
+        },
+        ComputeParty {
+            index: 1,
+            label: "b".into(),
+            commitment: format!("sha256:{}", "22".repeat(32)),
+        },
+    ];
+    let bad_in = parse(format!(r#"{{"tags":["{t2}","{t1}"]}}"#).as_bytes()).expect("bad");
+    assert_compute_err(
+        Mechanism::OverlapV1,
+        deal_id,
+        &parse(br#"{"mode":"exists","max_items":0}"#).expect("bp"),
+        &parties,
+        &[bad_in.clone(), bad_in],
+        &[None, None],
+        EngineError::InvalidParams,
+    );
+
+    // Verify CanonValue::jcs_len() matches to_jcs().len() across all variants.
+    for sample in [
+        "null",
+        "true",
+        "false",
+        "0",
+        "-9223372036854775808",
+        "18446744073709551615",
+        r#""""#,
+        r#""hello\n\t\b\f\r\"\\ \u0000\u001f \uD83D\uDE00""#,
+        r#"[1,2,{"b":"é","a":[]}]"#,
+        r#"{"z":1,"a":{"k":"v"}}"#,
+    ] {
+        let v = parse(sample.as_bytes()).expect("sample");
+        assert_eq!(
+            v.jcs_len(),
+            v.to_jcs().len(),
+            "jcs_len mismatch on {sample}"
+        );
+    }
 }

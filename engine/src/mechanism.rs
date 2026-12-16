@@ -1,4 +1,4 @@
-//! Mechanisms: auction.v1, settle.v1, flip.v1 (spec section 5).
+//! Mechanisms: auction.v1, settle.v1, flip.v1, overlap.v1 (spec section 5).
 
 use crate::canon::{
     decode_hex_lower_zeroizing, hex_encode, is_lower_hex_sha256, CanonError, CanonField, CanonValue,
@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 pub const MAX_BID: i128 = (1i128 << 62) - 1;
+pub const MAX_OVERLAP_ITEMS: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineError {
@@ -53,6 +54,7 @@ pub enum Mechanism {
     AuctionV1,
     SettleV1,
     FlipV1,
+    OverlapV1,
 }
 
 impl Mechanism {
@@ -61,6 +63,7 @@ impl Mechanism {
             "auction.v1" => Ok(Mechanism::AuctionV1),
             "settle.v1" => Ok(Mechanism::SettleV1),
             "flip.v1" => Ok(Mechanism::FlipV1),
+            "overlap.v1" => Ok(Mechanism::OverlapV1),
             _ => Err(EngineError::InvalidParams),
         }
     }
@@ -69,6 +72,7 @@ impl Mechanism {
             Mechanism::AuctionV1 => "auction.v1",
             Mechanism::SettleV1 => "settle.v1",
             Mechanism::FlipV1 => "flip.v1",
+            Mechanism::OverlapV1 => "overlap.v1",
         }
     }
 }
@@ -209,6 +213,27 @@ fn check_settle_params(params: &CanonValue) -> EResult<(&str, Option<&str>)> {
     Ok((unit, item))
 }
 
+fn check_overlap_params(params: &CanonValue) -> EResult<(&str, usize, Option<&str>)> {
+    obj_only(
+        params,
+        &["mode", "max_items", "item"],
+        EngineError::InvalidParams,
+    )?;
+    let mode = params
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .filter(|s| matches!(*s, "exists" | "count" | "tags"))
+        .ok_or(EngineError::InvalidParams)?;
+    let max_items = params
+        .get("max_items")
+        .and_then(|v| v.as_int())
+        .and_then(|m| usize::try_from(m).ok())
+        .filter(|&m| (1..=MAX_OVERLAP_ITEMS).contains(&m))
+        .ok_or(EngineError::InvalidParams)?;
+    let item = check_item(params)?;
+    Ok((mode, max_items, item))
+}
+
 fn check_candidates(arr: &[CanonValue]) -> EResult<Vec<&str>> {
     if !(2..=128).contains(&arr.len()) {
         return Err(EngineError::InvalidParams);
@@ -241,7 +266,7 @@ fn check_pick(params: &CanonValue, max_pick: usize) -> EResult<usize> {
 /// Validate raw party labels (spec 5.1). Returns specs in order.
 pub fn validate_parties(mech: Mechanism, raw: &[CanonValue]) -> EResult<Vec<PartySpec>> {
     let count_ok = match mech {
-        Mechanism::SettleV1 => raw.len() == 2,
+        Mechanism::SettleV1 | Mechanism::OverlapV1 => raw.len() == 2,
         _ => (2..=64).contains(&raw.len()),
     };
     if !count_ok {
@@ -332,6 +357,17 @@ pub fn validate_params(
                 CanonField::new("pick", CanonValue::int(pick as i128)),
             ]))
         }
+        Mechanism::OverlapV1 => {
+            let (mode, max_items, item) = check_overlap_params(params)?;
+            let mut fields = vec![
+                CanonField::new("max_items", CanonValue::int(max_items as i128)),
+                CanonField::new("mode", CanonValue::string(mode)),
+            ];
+            if let Some(s) = item {
+                fields.push(CanonField::new("item", CanonValue::string(s)));
+            }
+            Ok(CanonValue::object(fields))
+        }
     }
 }
 
@@ -349,7 +385,7 @@ pub fn min_commits_of(mech: Mechanism, params: &CanonValue, party_count: usize) 
 }
 
 /// Validate a party input against the mechanism schema.
-pub fn validate_input(mech: Mechanism, input: &CanonValue) -> EResult<()> {
+pub fn validate_input(mech: Mechanism, params: &CanonValue, input: &CanonValue) -> EResult<()> {
     match mech {
         Mechanism::AuctionV1 => {
             obj_only(input, &["bid"], EngineError::InvalidInput)?;
@@ -375,6 +411,34 @@ pub fn validate_input(mech: Mechanism, input: &CanonValue) -> EResult<()> {
             }
             Ok(())
         }
+        Mechanism::OverlapV1 => {
+            let max_items = params
+                .get("max_items")
+                .and_then(|v| v.as_int())
+                .and_then(|m| usize::try_from(m).ok())
+                .filter(|&m| (1..=MAX_OVERLAP_ITEMS).contains(&m))
+                .ok_or(EngineError::InvalidParams)?;
+            obj_only(input, &["tags"], EngineError::InvalidInput)?;
+            let tags = input
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .ok_or(EngineError::InvalidInput)?;
+            if tags.len() > max_items {
+                return Err(EngineError::InvalidInput);
+            }
+            let mut prev: Option<&str> = None;
+            for item in tags {
+                let s = item.as_str().ok_or(EngineError::InvalidInput)?;
+                if !is_lower_hex_sha256(s) {
+                    return Err(EngineError::InvalidInput);
+                }
+                if prev.is_some_and(|p| p.as_bytes() >= s.as_bytes()) {
+                    return Err(EngineError::InvalidInput);
+                }
+                prev = Some(s);
+            }
+            Ok(())
+        }
     }
 }
 
@@ -396,7 +460,9 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 /// commitment = "sha256:" ++ hex(sha256(JCS(input) ++ salt_bytes))
 pub fn commitment(input: &CanonValue, salt_hex: &str) -> EResult<String> {
     let salt = decode_salt(salt_hex)?;
-    let mut data = Zeroizing::new(Vec::with_capacity(4096));
+    let mut data = Zeroizing::new(Vec::with_capacity(
+        input.jcs_len().saturating_add(salt.len()),
+    ));
     input.write_jcs(&mut data);
     data.extend_from_slice(&salt);
     Ok(format!("sha256:{}", hex_encode(&sha256(&data))))
@@ -410,11 +476,12 @@ pub struct ComputeParty {
 
 fn validate_compute_inputs(
     mech: Mechanism,
+    params: &CanonValue,
     parties: &[ComputeParty],
     inputs: &[CanonValue],
 ) -> EResult<()> {
     let count_ok = match mech {
-        Mechanism::SettleV1 => parties.len() == 2,
+        Mechanism::SettleV1 | Mechanism::OverlapV1 => parties.len() == 2,
         Mechanism::AuctionV1 | Mechanism::FlipV1 => (2..=64).contains(&parties.len()),
     };
     if !count_ok || parties.len() != inputs.len() {
@@ -438,7 +505,7 @@ fn validate_compute_inputs(
             return Err(EngineError::InvalidCommitment);
         }
         match mech {
-            Mechanism::SettleV1 | Mechanism::FlipV1 => {
+            Mechanism::SettleV1 | Mechanism::FlipV1 | Mechanism::OverlapV1 => {
                 if p.index != i {
                     return Err(EngineError::InvalidInput);
                 }
@@ -452,7 +519,7 @@ fn validate_compute_inputs(
         }
     }
     for inp in inputs {
-        validate_input(mech, inp)?;
+        validate_input(mech, params, inp)?;
     }
     Ok(())
 }
@@ -469,11 +536,12 @@ pub fn compute(
     if !valid_deal_id(deal_id) {
         return Err(EngineError::InvalidInput);
     }
-    validate_compute_inputs(mech, parties, inputs)?;
+    validate_compute_inputs(mech, params, parties, inputs)?;
     match mech {
         Mechanism::AuctionV1 => auction(deal_id, params, parties, inputs),
         Mechanism::SettleV1 => settle(deal_id, params, parties, inputs),
         Mechanism::FlipV1 => flip(deal_id, params, parties, inputs, salts),
+        Mechanism::OverlapV1 => overlap(params, inputs),
     }
 }
 
@@ -750,4 +818,59 @@ fn flip(
             "commit_reveal_randomness".to_string(),
         ],
     ))
+}
+
+fn overlap(params: &CanonValue, inputs: &[CanonValue]) -> EResult<(CanonValue, Vec<String>)> {
+    let (mode, max_items, _) = check_overlap_params(params)?;
+    let tags0 = inputs
+        .first()
+        .and_then(|v| v.get("tags"))
+        .and_then(|v| v.as_array())
+        .ok_or(EngineError::InvalidInput)?;
+    let tags1 = inputs
+        .get(1)
+        .and_then(|v| v.get("tags"))
+        .and_then(|v| v.as_array())
+        .ok_or(EngineError::InvalidInput)?;
+    let mut it0 = tags0.iter().peekable();
+    let mut it1 = tags1.iter().peekable();
+    let mut overlap_count: usize = 0;
+    let collect = mode == "tags";
+    let mut matched: Vec<CanonValue> = Vec::new();
+    while let (Some(v0), Some(v1)) = (it0.peek(), it1.peek()) {
+        let s0 = v0.as_str().ok_or(EngineError::InvalidInput)?;
+        let s1 = v1.as_str().ok_or(EngineError::InvalidInput)?;
+        match s0.as_bytes().cmp(s1.as_bytes()) {
+            std::cmp::Ordering::Less => {
+                let _ = it0.next();
+            }
+            std::cmp::Ordering::Greater => {
+                let _ = it1.next();
+            }
+            std::cmp::Ordering::Equal => {
+                overlap_count += 1;
+                if collect {
+                    matched.push(CanonValue::string(s0));
+                }
+                let _ = it0.next();
+                let _ = it1.next();
+            }
+        }
+    }
+    let mut fields = vec![
+        CanonField::new("method", CanonValue::string("sealed_overlap")),
+        CanonField::new("mode", CanonValue::string(mode)),
+        CanonField::new("max_items", CanonValue::int(max_items as i128)),
+        CanonField::new("overlap", CanonValue::Bool(overlap_count > 0)),
+    ];
+    if mode == "count" || mode == "tags" {
+        fields.push(CanonField::new(
+            "overlap_count",
+            CanonValue::int(overlap_count as i128),
+        ));
+    }
+    if mode == "tags" {
+        fields.push(CanonField::new("matched_tags", CanonValue::Array(matched)));
+    }
+    Ok((CanonValue::object(fields), vec!["sealed_sets".to_string()]))
 }

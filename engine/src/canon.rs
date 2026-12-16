@@ -135,6 +135,51 @@ impl CanonValue {
         self.write_jcs(&mut out);
         out
     }
+
+    /// Exact RFC 8785 byte length without intermediate allocations.
+    pub fn jcs_len(&self) -> usize {
+        match self {
+            CanonValue::Null | CanonValue::Bool(true) => 4,
+            CanonValue::Bool(false) => 5,
+            CanonValue::Int(v) => i128_jcs_len(*v),
+            CanonValue::Str(s) => json_string_jcs_len(s),
+            CanonValue::Array(items) => {
+                2 + items.len().saturating_sub(1)
+                    + items.iter().map(CanonValue::jcs_len).sum::<usize>()
+            }
+            CanonValue::Object(fields) => {
+                2 + fields.len().saturating_sub(1)
+                    + fields
+                        .iter()
+                        .map(|f| json_string_jcs_len(&f.key) + 1 + f.val.jcs_len())
+                        .sum::<usize>()
+            }
+        }
+    }
+}
+
+fn i128_jcs_len(mut v: i128) -> usize {
+    if v == 0 {
+        return 1;
+    }
+    let mut len = usize::from(v < 0);
+    while v != 0 {
+        v /= 10;
+        len += 1;
+    }
+    len
+}
+
+fn json_string_jcs_len(s: &str) -> usize {
+    let mut len = 2;
+    for ch in s.chars() {
+        len += match ch {
+            '"' | '\\' | '\u{0008}' | '\t' | '\n' | '\u{000c}' | '\r' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        };
+    }
+    len
 }
 
 fn write_i128(mut v: i128, out: &mut Vec<u8>) {
