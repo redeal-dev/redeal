@@ -10,19 +10,5 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 footer { margin-top: 2.2rem; padding-top: 0.8rem; border-top: 1px solid #ddd; font-size: 0.9rem; }
 .muted { color: #444; }
 p, li { overflow-wrap: anywhere; }
-ul, ol { padding-left: 1.5rem; }
-.cta-row { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 1rem 0 1.1rem; }
-.cta, .cta-secondary {
-  display: inline-block;
-  padding: 0.5rem 0.9rem;
-  border-radius: 4px;
-  border: 1px solid #0645ad;
-  font-weight: 600;
-  text-decoration: none;
-}
-.cta, .cta:visited { background: #0645ad; color: #fff; }
-.cta:hover { background: #043382; border-color: #043382; }
-.cta-secondary, .cta-secondary:visited { background: #eef4ff; color: #0645ad; }
-.cta-secondary:hover { background: #dce8ff; }
-.cta:focus-visible, .cta-secondary:focus-visible { outline: 2px solid #111; outline-offset: 2px; }
+ul { padding-left: 1.5rem; }
 pre:focus-visible { outline: 2px solid #0645ad; outline-offset: 2px; }

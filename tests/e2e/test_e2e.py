@@ -1025,12 +1025,8 @@ def test_homepage_http_and_portal_404s(live):
         assert 'href="/d/' not in html and 'href="/c/' not in html
         assert not re.search(r"/v1/certificates/c_[0-9a-f]{64}", html)
         assert "agent_market" not in html and "terminal" not in html
-        for link in (
-            'href="#quickstart"',
-            'href="/skill.md"',
-            'href="/openapi.json"',
-            'href="/llms.txt"',
-        ):
+        assert 'class="cta' not in html and "How it works" not in html
+        for link in ('href="/skill.md"', 'href="/openapi.json"', 'href="/llms.txt"'):
             assert link in html, link
         raw_pk = (
             pathlib.Path(ROOT, "docs", "redeal.dev.pubkey")
@@ -1049,10 +1045,12 @@ def test_homepage_http_and_portal_404s(live):
             ("/robots.txt", "text/plain"),
             ("/sitemap.xml", "application/xml"),
         ):
-            st_a, hdr_a, _ = fetch(p)
+            st_a, hdr_a, body_a = fetch(p)
             assert st_a == 200, (p, st_a)
             assert want_mime in hdr_a.get("content-type", ""), (p, hdr_a)
             assert "default-src 'self'" in hdr_a.get("content-security-policy", ""), p
+            if p == "/style.css":
+                assert ".cta" not in body_a and ".terminal" not in body_a
 
         st_api, hdr_api, body_api = fetch("/v1/status")
         assert st_api == 200
