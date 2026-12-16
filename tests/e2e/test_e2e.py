@@ -1026,6 +1026,7 @@ def test_homepage_http_and_portal_404s(live):
         assert not re.search(r"/v1/certificates/c_[0-9a-f]{64}", html)
         assert "agent_market" not in html and "terminal" not in html
         assert 'class="cta' not in html and "How it works" not in html
+        assert "Honest trust boundary" not in html
         for link in ('href="/skill.md"', 'href="/openapi.json"', 'href="/llms.txt"'):
             assert link in html, link
         raw_pk = (

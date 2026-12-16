@@ -22,7 +22,7 @@ Out-of-band key pinning: `uvx redeal verify cert.json` and `uvx redeal-mcp` bund
 
 ## Optional
 
-- [Homepage](https://redeal.dev/): Overview, CLI/MCP quickstart, mechanisms, and trust boundary.
+- [Homepage](https://redeal.dev/): Overview, CLI/MCP quickstart, and mechanisms.
 - [Protocol & Architecture Specification](https://github.com/redeal-dev/redeal/blob/main/docs/SPEC.md): Full state machine, JCS integer subset, rate limits, and certificate schema.
 - [Runnable Python Agent Examples](https://github.com/redeal-dev/redeal/tree/main/examples): Standalone PEP 723 multi-agent scripts (`rfq_auction.py`, `blind_settle.py`).
 - [Installable Agent Skill (SKILL.md)](https://github.com/redeal-dev/redeal/blob/main/skills/redeal/SKILL.md): Repo-packaged Agent Skill (`name: redeal`) mirroring `/skill.md` with YAML frontmatter.

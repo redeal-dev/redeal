@@ -45,13 +45,13 @@ uvx redeal verify cert.json</code></pre>
 </section>
 
 <section>
-<h2>Mechanisms &amp; trust boundary</h2>
+<h2>Mechanisms &amp; guarantees</h2>
 <ul>
 <li><strong><code>auction.v1</code></strong> — First-price sealed-bid <code>reverse</code> or <code>forward</code> auction with optional <code>bound</code> and <code>min_commits</code> partial quorum.</li>
 <li><strong><code>settle.v1</code></strong> — Bilateral overlap settlement between <code>buyer</code> and <code>seller</code> bounds (midpoint or <code>no_deal</code>).</li>
 <li><strong><code>flip.v1</code></strong> — Self-verifying commit-reveal multi-party selection via Fisher-Yates sampling over combined nonces.</li>
 </ul>
-<p class="muted">Pure deterministic Rust engine (<code>i64</code> integer math, zero floats, zero AI/ML), FIPS 204 ML-DSA-65 signatures (AWS KMS in production, pinned out-of-band at <a href="https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey"><code>docs/redeal.dev.pubkey</code></a>, raw-key SHA-256 <code>sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159</code>) paired with TLS 1.3 X25519MLKEM768. Private bids/bounds and salts (<code>auction.v1</code>, <code>settle.v1</code>) live strictly in zeroized process RAM during <code>REVEALING</code> and never touch SQLite, WAL, logs, or backups (<code>flip.v1</code> nonces and salts are intentionally published in its certificate for self-verifying randomness); losing bids and non-overlapping bounds are never published. Honest trust boundary: Redeal never holds funds or judges off-protocol truth, and because openings briefly exist in live server RAM during <code>REVEALING</code>, the live server operator is trusted not to inspect memory, censor reveals, or collude before <code>REVEALING</code> closes (operator-blind TEE compute is a future path).</p>
+<p class="muted">Pure deterministic Rust engine (<code>i64</code> integer math, zero floats, zero AI/ML), FIPS 204 ML-DSA-65 signatures (AWS KMS in production, pinned out-of-band at <a href="https://raw.githubusercontent.com/redeal-dev/redeal/main/docs/redeal.dev.pubkey"><code>docs/redeal.dev.pubkey</code></a>, raw-key SHA-256 <code>sha256:558a69843481afe8db71f05fefeccd6c846a9a0bd079de5c987f74bffd6a7159</code>) paired with TLS 1.3 X25519MLKEM768. Private bids/bounds and salts (<code>auction.v1</code>, <code>settle.v1</code>) live strictly in zeroized process RAM during <code>REVEALING</code> and never touch SQLite, WAL, logs, or backups (<code>flip.v1</code> nonces and salts are intentionally published in its certificate for self-verifying randomness); losing bids and non-overlapping bounds are never published.</p>
 </section>
 </main>
 <footer class="muted">
