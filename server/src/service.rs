@@ -166,10 +166,19 @@ pub struct DealAckData {
     pub next_deadline: Option<i64>,
 }
 
+pub const MAX_ACTIVE_RAM_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_OVERLAP_RAM_BYTES: usize = 24 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthKind {
     Creator,
     Party(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthContext {
+    pub kind: AuthKind,
+    pub mechanism: Mechanism,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +193,14 @@ pub struct RamReveal {
     pub salt: Option<Zeroizing<String>>,
 }
 
+impl RamReveal {
+    pub fn bytes(&self) -> usize {
+        self.input_jcs
+            .len()
+            .saturating_add(self.salt.as_ref().map_or(0, |s| s.len()))
+    }
+}
+
 impl fmt::Debug for RamReveal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RamReveal")
@@ -195,6 +212,7 @@ impl fmt::Debug for RamReveal {
 
 #[derive(Default)]
 pub struct ActiveDealRam {
+    pub is_overlap: bool,
     pub reveals: BTreeMap<usize, RamReveal>,
     pub signing: Option<SigningKind>,
     pub void_initiated: bool,
@@ -203,16 +221,76 @@ pub struct ActiveDealRam {
     pub waiters: Vec<oneshot::Sender<Result<String, ()>>>,
 }
 
+#[derive(Default)]
+pub struct RamStore {
+    pub deals: HashMap<String, ActiveDealRam>,
+    pub total_bytes: usize,
+    pub overlap_bytes: usize,
+}
+
+impl RamStore {
+    pub fn can_admit(&self, is_overlap: bool, new_bytes: usize) -> bool {
+        self.total_bytes.saturating_add(new_bytes) <= MAX_ACTIVE_RAM_BYTES
+            && (!is_overlap
+                || self.overlap_bytes.saturating_add(new_bytes) <= MAX_OVERLAP_RAM_BYTES)
+    }
+
+    pub fn insert_reveal(
+        &mut self,
+        deal_id: &str,
+        is_overlap: bool,
+        idx: usize,
+        rev: RamReveal,
+    ) -> usize {
+        let new_bytes = rev.bytes();
+        let entry = self.deals.entry(deal_id.to_string()).or_default();
+        entry.is_overlap = is_overlap;
+        let prev_bytes = entry.reveals.insert(idx, rev).map_or(0, |old| old.bytes());
+        self.total_bytes = self
+            .total_bytes
+            .saturating_sub(prev_bytes)
+            .saturating_add(new_bytes);
+        if is_overlap {
+            self.overlap_bytes = self
+                .overlap_bytes
+                .saturating_sub(prev_bytes)
+                .saturating_add(new_bytes);
+        }
+        entry.reveals.len()
+    }
+
+    pub fn clear_reveals(&mut self, deal_id: &str) {
+        if let Some(entry) = self.deals.get_mut(deal_id) {
+            let dropped: usize = entry.reveals.values().map(RamReveal::bytes).sum();
+            entry.reveals.clear();
+            self.total_bytes = self.total_bytes.saturating_sub(dropped);
+            if entry.is_overlap {
+                self.overlap_bytes = self.overlap_bytes.saturating_sub(dropped);
+            }
+        }
+    }
+
+    pub fn remove_deal(&mut self, deal_id: &str) -> Option<ActiveDealRam> {
+        let removed = self.deals.remove(deal_id)?;
+        let dropped: usize = removed.reveals.values().map(RamReveal::bytes).sum();
+        self.total_bytes = self.total_bytes.saturating_sub(dropped);
+        if removed.is_overlap {
+            self.overlap_bytes = self.overlap_bytes.saturating_sub(dropped);
+        }
+        Some(removed)
+    }
+}
+
 /// RAII guard: constructed before locking RAM; if still armed on drop it
 /// clears signing state and fails waiters so a panic cannot wedge a deal.
 pub struct SigningGuard {
-    ram: Arc<Mutex<HashMap<String, ActiveDealRam>>>,
+    ram: Arc<Mutex<RamStore>>,
     deal_id: String,
     armed: bool,
 }
 
 impl SigningGuard {
-    pub fn new(ram: Arc<Mutex<HashMap<String, ActiveDealRam>>>, deal_id: String) -> Self {
+    pub fn new(ram: Arc<Mutex<RamStore>>, deal_id: String) -> Self {
         SigningGuard {
             ram,
             deal_id,
@@ -227,8 +305,8 @@ impl SigningGuard {
 impl Drop for SigningGuard {
     fn drop(&mut self) {
         if self.armed {
-            let mut map = self.ram.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = map.get_mut(&self.deal_id) {
+            let mut store = self.ram.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = store.deals.get_mut(&self.deal_id) {
                 entry.signing = None;
                 entry.waiters.clear();
             }
@@ -247,7 +325,7 @@ pub struct AppState {
     pub db: Db,
     pub signer: Arc<CertSigner>,
     pub legacy: Vec<LegacyKey>,
-    pub ram: Arc<Mutex<HashMap<String, ActiveDealRam>>>,
+    pub ram: Arc<Mutex<RamStore>>,
     pub shards: Arc<[Arc<TokioMutex<()>>; 256]>,
     pub limiter: Arc<RateLimiter>,
     pub longpoll: Arc<LongPollHub>,
@@ -357,7 +435,7 @@ fn build_payload(
     };
     let cert_id = rand_token("c").ok()?;
     let payload = with_cert_id(&unsigned, &cert_id);
-    let mut payload_jcs = Zeroizing::new(Vec::with_capacity(4096));
+    let mut payload_jcs = Zeroizing::new(Vec::with_capacity(payload.jcs_len()));
     payload.write_jcs(&mut payload_jcs);
     Some((payload, payload_jcs, cert_id))
 }
@@ -432,7 +510,7 @@ impl AppState {
             db,
             signer,
             legacy,
-            ram: Arc::new(Mutex::new(HashMap::new())),
+            ram: Arc::new(Mutex::new(RamStore::default())),
             shards: Arc::new(std::array::from_fn(|_| Arc::new(TokioMutex::new(())))),
             limiter: Arc::new(RateLimiter::new(now_s())),
             longpoll: LongPollHub::new(),
@@ -446,7 +524,7 @@ impl AppState {
         }
     }
 
-    fn ram_lock(&self) -> MutexGuard<'_, HashMap<String, ActiveDealRam>> {
+    fn ram_lock(&self) -> MutexGuard<'_, RamStore> {
         self.ram.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -455,8 +533,8 @@ impl AppState {
     }
 
     fn ram_info(&self, deal_id: &str) -> (usize, bool, Option<SigningKind>, i64) {
-        let map = self.ram_lock();
-        match map.get(deal_id) {
+        let store = self.ram_lock();
+        match store.deals.get(deal_id) {
             Some(e) => (
                 e.reveals.len(),
                 e.void_initiated,
@@ -468,14 +546,16 @@ impl AppState {
     }
 
     fn ram_keys(&self, deal_id: &str) -> Vec<usize> {
-        let map = self.ram_lock();
-        map.get(deal_id)
+        let store = self.ram_lock();
+        store
+            .deals
+            .get(deal_id)
             .map(|e| e.reveals.keys().copied().collect())
             .unwrap_or_default()
     }
 
     fn ram_remove(&self, deal_id: &str) {
-        self.ram_lock().remove(deal_id);
+        self.ram_lock().remove_deal(deal_id);
     }
 
     async fn load_deal(&self, deal_id: &str) -> Result<Deal, ApiError> {
@@ -515,7 +595,7 @@ impl AppState {
         deal_id: &str,
         token: &str,
         client: &(String, String),
-    ) -> Result<AuthKind, ApiError> {
+    ) -> Result<AuthContext, ApiError> {
         let now = now_s();
         if !self.limiter.penalty_allowed(now, client) {
             return Err(ApiError::rate_limited(5));
@@ -536,7 +616,10 @@ impl AppState {
         if !self.limiter.charge_b(now, client) {
             return Err(ApiError::rate_limited(5));
         }
-        Ok(kind)
+        Ok(AuthContext {
+            kind,
+            mechanism: deal.mechanism,
+        })
     }
 
     /// Run tick_check under caller-held shard; handles COMMITTING -> REVEALING ->
@@ -592,14 +675,17 @@ impl AppState {
         let mut guard = SigningGuard::new(self.ram.clone(), deal_id.clone());
         let snapshot: BTreeMap<usize, RamReveal>;
         {
-            let mut ram = self.ram_lock();
-            let entry = ram.entry(deal_id.clone()).or_default();
-            // Latch VOID (and wipe reveals) before the backoff check so the
-            // void state is observable even while backing off (LOW-1).
+            let mut store = self.ram_lock();
             if kind == SigningKind::Void {
-                entry.void_initiated = true;
-                entry.reveals.clear();
+                {
+                    let entry = store.deals.entry(deal_id.clone()).or_default();
+                    entry.is_overlap = deal.mechanism == Mechanism::OverlapV1;
+                    entry.void_initiated = true;
+                }
+                store.clear_reveals(&deal_id);
             }
+            let entry = store.deals.entry(deal_id.clone()).or_default();
+            entry.is_overlap = deal.mechanism == Mechanism::OverlapV1;
             if let Some(existing) = entry.signing {
                 let joined = existing == SigningKind::Computed && kind == SigningKind::Computed;
                 if joined {
@@ -626,8 +712,8 @@ impl AppState {
             return TriggerOutcome::NotReady;
         };
         {
-            let mut ram = self.ram_lock();
-            let entry = ram.entry(deal_id.clone()).or_default();
+            let mut store = self.ram_lock();
+            let entry = store.deals.entry(deal_id.clone()).or_default();
             entry.signing = Some(kind);
             if let Some(w) = waiter {
                 entry.waiters.push(w);
@@ -689,12 +775,13 @@ impl AppState {
                 longpoll.notify_deal(&deal_id);
             }
             let waiters = {
-                let mut map = ram.lock().unwrap_or_else(|e| e.into_inner());
+                let mut store = ram.lock().unwrap_or_else(|e| e.into_inner());
                 if success || drop_ram {
-                    map.remove(&deal_id)
+                    store
+                        .remove_deal(&deal_id)
                         .map(|mut e| std::mem::take(&mut e.waiters))
                         .unwrap_or_default()
-                } else if let Some(e) = map.get_mut(&deal_id) {
+                } else if let Some(e) = store.deals.get_mut(&deal_id) {
                     // KMS failures use spec backoff; a post-sig DB error retries fast (LOW-8).
                     let delay = if sign_failed {
                         let d = (2u64 << e.kms_failures.min(4)).min(30) as i64;
@@ -1069,7 +1156,7 @@ impl AppState {
         let input = req
             .get("input")
             .ok_or_else(|| ApiError::from_engine("INVALID_INPUT"))?;
-        validate_input(deal.mechanism, input)?;
+        validate_input(deal.mechanism, &deal.params, input)?;
         let computed = engine_commitment(input, salt_hex)?;
         if party.commitment.as_deref() != Some(computed.as_str()) {
             return Err(ApiError::from_engine("COMMITMENT_MISMATCH"));
@@ -1083,6 +1170,16 @@ impl AppState {
         } else {
             ram_len + 1 == active
         };
+        let is_overlap = deal.mechanism == Mechanism::OverlapV1;
+        let salt_len = if deal.mechanism == Mechanism::FlipV1 {
+            salt_hex.len()
+        } else {
+            0
+        };
+        let new_bytes = input.jcs_len().saturating_add(salt_len);
+        if !already && !completes && !self.ram_lock().can_admit(is_overlap, new_bytes) {
+            return Err(ApiError::rate_limited(5));
+        }
         for p in &mut deal.parties {
             if p.index == idx {
                 p.ever_revealed = true;
@@ -1095,16 +1192,13 @@ impl AppState {
             ));
         }
         self.save_deal(&deal).await?;
-        let mut input_jcs = Zeroizing::new(Vec::with_capacity(4096));
+        let mut input_jcs = Zeroizing::new(Vec::with_capacity(input.jcs_len()));
         input.write_jcs(&mut input_jcs);
         let salt =
             (deal.mechanism == Mechanism::FlipV1).then(|| Zeroizing::from(salt_hex.to_string()));
-        let ram_len_after = {
-            let mut map = self.ram_lock();
-            let entry = map.entry(deal_id.to_string()).or_default();
-            entry.reveals.insert(idx, RamReveal { input_jcs, salt });
-            entry.reveals.len()
-        };
+        let ram_len_after =
+            self.ram_lock()
+                .insert_reveal(deal_id, is_overlap, idx, RamReveal { input_jcs, salt });
         if ram_len_after < active {
             return Ok(ack_of(&deal));
         }
@@ -1175,7 +1269,7 @@ impl AppState {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        ids.extend(self.ram_lock().keys().cloned());
+        ids.extend(self.ram_lock().deals.keys().cloned());
         for id in &ids {
             let shard = self.shard(id);
             let _guard = shard.lock().await;
@@ -1201,6 +1295,7 @@ mod tests {
             .preauth_auth(deal_id, token, &dummy_client())
             .await
             .expect("auth")
+            .kind
     }
 
     async fn make_state() -> Arc<AppState> {
@@ -1222,8 +1317,8 @@ mod tests {
     }
 
     fn set_retry_zero(state: &AppState, deal_id: &str) {
-        let mut map = state.ram_lock();
-        if let Some(e) = map.get_mut(deal_id) {
+        let mut store = state.ram_lock();
+        if let Some(e) = store.deals.get_mut(deal_id) {
             e.next_kms_retry_at = 0;
         }
     }
@@ -1347,8 +1442,8 @@ mod tests {
         let deal_id = format!("d_{}", "00".repeat(32));
         let (tx, rx) = oneshot::channel::<Result<String, ()>>();
         {
-            let mut map = state.ram_lock();
-            let e = map.entry(deal_id.clone()).or_default();
+            let mut store = state.ram_lock();
+            let e = store.deals.entry(deal_id.clone()).or_default();
             e.signing = Some(SigningKind::Computed);
             e.waiters.push(tx);
         }
@@ -1706,8 +1801,8 @@ mod tests {
         let out2 = state.create_deal(&req).await.expect("c2");
         let d2 = state.db.load(&out2.deal_id).await.expect("db").expect("d2");
         {
-            let mut ram = state.ram_lock();
-            ram.insert(
+            let mut store = state.ram_lock();
+            store.deals.insert(
                 out2.deal_id.clone(),
                 ActiveDealRam {
                     signing: Some(SigningKind::Computed),
@@ -1734,5 +1829,176 @@ mod tests {
             .expect("shutdown wait");
         assert_eq!(waited.get("state").and_then(|v| v.as_str()), Some("OPEN"));
         assert!(t0.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn ram_store_bounds_floor_bypass_and_cleanup() {
+        // 1. Unit accounting: shrink-on-overwrite, clear_reveals, remove_deal.
+        let mut store = RamStore::default();
+        store.insert_reveal(
+            "d_a",
+            true,
+            0,
+            RamReveal {
+                input_jcs: Zeroizing::new(vec![b'x'; 100]),
+                salt: None,
+            },
+        );
+        assert_eq!(store.total_bytes, 100);
+        assert_eq!(store.overlap_bytes, 100);
+        store.insert_reveal(
+            "d_a",
+            true,
+            0,
+            RamReveal {
+                input_jcs: Zeroizing::new(vec![b'y'; 40]),
+                salt: None,
+            },
+        );
+        assert_eq!(store.total_bytes, 40);
+        assert_eq!(store.overlap_bytes, 40);
+        store.clear_reveals("d_a");
+        assert_eq!(store.total_bytes, 0);
+        assert_eq!(store.overlap_bytes, 0);
+        store.insert_reveal(
+            "d_b",
+            false,
+            0,
+            RamReveal {
+                input_jcs: Zeroizing::new(vec![b'z'; 25]),
+                salt: Some(Zeroizing::new("a".repeat(32))),
+            },
+        );
+        assert_eq!(store.total_bytes, 57);
+        assert_eq!(store.overlap_bytes, 0);
+        assert!(store.remove_deal("d_b").is_some());
+        assert_eq!(store.total_bytes, 0);
+
+        // 2. Overlap 24 MiB cap rejects non-completing overlap reveal (without
+        // mutating ever_revealed), preserves 8 MiB floor for auction.v1, and
+        // allows completing overlap reveal to certify and free RAM.
+        let state = make_dev_state().await;
+        let o_req = parse(br#"{"mechanism":"overlap.v1","parties":[{"label":"a"},{"label":"b"}],"params":{"mode":"count","max_items":10},"commit_ttl_s":600,"reveal_ttl_s":600}"#).expect("oreq");
+        let o_out = state.create_deal(&o_req).await.expect("oc");
+        let a_req = parse(br#"{"mechanism":"auction.v1","parties":[{"label":"a"},{"label":"b"}],"params":{"direction":"reverse","unit":"USD"},"commit_ttl_s":600,"reveal_ttl_s":600}"#).expect("areq");
+        let a_out = state.create_deal(&a_req).await.expect("ac");
+        let salt = "aa".repeat(32);
+        let t1 = format!("{:064x}", 1);
+        let t2 = format!("{:064x}", 2);
+        let o_in = parse(format!(r#"{{"tags":["{t1}","{t2}"]}}"#).as_bytes()).expect("oi");
+        let o_cm = engine_commitment(&o_in, &salt).expect("ocm");
+        for p in &o_out.parties {
+            state
+                .commit(
+                    &o_out.deal_id,
+                    auth_of(&state, &o_out.deal_id, &p.invite_token).await,
+                    &parse(format!(r#"{{"commitment":"{o_cm}"}}"#).as_bytes()).expect("cb"),
+                )
+                .await
+                .expect("commit o");
+        }
+        let a_in = parse(br#"{"bid":100}"#).expect("ai");
+        let a_cm = engine_commitment(&a_in, &salt).expect("acm");
+        for p in &a_out.parties {
+            state
+                .commit(
+                    &a_out.deal_id,
+                    auth_of(&state, &a_out.deal_id, &p.invite_token).await,
+                    &parse(format!(r#"{{"commitment":"{a_cm}"}}"#).as_bytes()).expect("cb"),
+                )
+                .await
+                .expect("commit a");
+        }
+        // Fill overlap RAM near the 24 MiB ceiling with a dummy entry.
+        {
+            let mut s = state.ram_lock();
+            s.insert_reveal(
+                "d_dummy",
+                true,
+                0,
+                RamReveal {
+                    input_jcs: Zeroizing::new(vec![b'a'; MAX_OVERLAP_RAM_BYTES - 10]),
+                    salt: None,
+                },
+            );
+        }
+        let o_rev =
+            parse(format!(r#"{{"input":{{"tags":["{t1}","{t2}"]}},"salt":"{salt}"}}"#).as_bytes())
+                .expect("or");
+        let err = state
+            .reveal(
+                &o_out.deal_id,
+                auth_of(&state, &o_out.deal_id, &o_out.parties[0].invite_token).await,
+                &o_rev,
+            )
+            .await
+            .expect_err("must hit 24 MiB overlap RAM cap");
+        assert_eq!(err.status, 429);
+        assert_eq!(err.code, "RATE_LIMITED");
+        // ever_revealed must remain false on admission rejection.
+        let od = state
+            .db
+            .load(&o_out.deal_id)
+            .await
+            .expect("db")
+            .expect("od");
+        assert!(!od.parties[0].ever_revealed);
+
+        // auction.v1 still admits inside the 8 MiB floor and completes cleanly.
+        let a_rev =
+            parse(format!(r#"{{"input":{{"bid":100}},"salt":"{salt}"}}"#).as_bytes()).expect("ar");
+        state
+            .reveal(
+                &a_out.deal_id,
+                auth_of(&state, &a_out.deal_id, &a_out.parties[0].invite_token).await,
+                &a_rev,
+            )
+            .await
+            .expect("auction fits in 8 MiB floor");
+        let ack_a = state
+            .reveal(
+                &a_out.deal_id,
+                auth_of(&state, &a_out.deal_id, &a_out.parties[1].invite_token).await,
+                &a_rev,
+            )
+            .await
+            .expect("auction completes");
+        assert_eq!(ack_a.state, "CERTIFIED");
+
+        // Free overlap dummy, reveal party 0, re-fill to 24 MiB, verify completing reveal bypasses cap!
+        state.ram_remove("d_dummy");
+        state
+            .reveal(
+                &o_out.deal_id,
+                auth_of(&state, &o_out.deal_id, &o_out.parties[0].invite_token).await,
+                &o_rev,
+            )
+            .await
+            .expect("overlap p0");
+        {
+            let mut s = state.ram_lock();
+            s.insert_reveal(
+                "d_dummy2",
+                true,
+                0,
+                RamReveal {
+                    input_jcs: Zeroizing::new(vec![b'b'; MAX_OVERLAP_RAM_BYTES]),
+                    salt: None,
+                },
+            );
+        }
+        let ack_o = state
+            .reveal(
+                &o_out.deal_id,
+                auth_of(&state, &o_out.deal_id, &o_out.parties[1].invite_token).await,
+                &o_rev,
+            )
+            .await
+            .expect("completing overlap reveal bypasses cap");
+        assert_eq!(ack_o.state, "CERTIFIED");
+        assert_eq!(state.ram_lock().total_bytes, MAX_OVERLAP_RAM_BYTES);
+        state.ram_remove("d_dummy2");
+        assert_eq!(state.ram_lock().total_bytes, 0);
+        assert_eq!(state.ram_lock().overlap_bytes, 0);
     }
 }

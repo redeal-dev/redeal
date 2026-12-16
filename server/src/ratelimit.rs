@@ -191,7 +191,7 @@ impl RateTable {
     /// Table A phase 2 (post-parse): charge dynamic remainder to
     /// prefix/client and `1 + dynamic` to global (spec 4.3).
     pub fn charge_phase2(&mut self, now: i64, client: &(String, String), dynamic: u64) -> bool {
-        self.charge_cost(now, client, dynamic, 1 + dynamic)
+        self.charge_cost(now, client, dynamic, 1u64.saturating_add(dynamic))
     }
 
     /// Penalty insert (401 recording): prefix + client only.

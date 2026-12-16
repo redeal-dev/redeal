@@ -760,3 +760,131 @@ fn long_poll_e2e() {
     assert_eq!(js(&jparse(&wb), "state"), "COMMITTING");
     assert!(welapsed < Duration::from_secs(3), "woke in {welapsed:?}");
 }
+
+#[test]
+fn overlap_v1_caps_and_ratelimit_e2e() {
+    let srv = start("overlap");
+    let salt = "aa".repeat(32);
+
+    // 1. 1,000-tag overlap.v1 reveal (>67 KB) succeeds within 128 KiB cap; >128 KiB returns 413.
+    let o_body = r#"{"mechanism":"overlap.v1","parties":[{"label":"alpha"},{"label":"beta"}],"params":{"mode":"tags","max_items":1000},"commit_ttl_s":600,"reveal_ttl_s":600}"#;
+    let oc = create(srv.port, o_body);
+    let tags_a: Vec<String> = (1..=1000).map(|i| format!("{i:064x}")).collect();
+    let tags_b: Vec<String> = (999..=1005).map(|i| format!("{i:064x}")).collect();
+    let in_a_json = format!(
+        r#"{{"tags":[{}]}}"#,
+        tags_a
+            .iter()
+            .map(|t| format!(r#""{t}""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let in_b_json = format!(
+        r#"{{"tags":[{}]}}"#,
+        tags_b
+            .iter()
+            .map(|t| format!(r#""{t}""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    assert!(in_a_json.len() > 65_536);
+    let in_a = parse(in_a_json.as_bytes()).expect("in_a");
+    let in_b = parse(in_b_json.as_bytes()).expect("in_b");
+    let cm_a = commitment(&in_a, &salt).expect("cma");
+    let cm_b = commitment(&in_b, &salt).expect("cmb");
+    assert_eq!(commit(srv.port, &oc.deal_id, &oc.invites[0], &cm_a).0, 200);
+    assert_eq!(commit(srv.port, &oc.deal_id, &oc.invites[1], &cm_b).0, 200);
+
+    // >128 KiB reveal on overlap.v1 -> 413 PAYLOAD_TOO_LARGE.
+    let too_big = format!(
+        r#"{{"input":{{"tags":[]}},"salt":"{salt}","pad":"{}"}}"#,
+        " ".repeat(131_072)
+    );
+    let (s_big, b_big) = post_json(
+        srv.port,
+        &format!("/v1/deals/{}/reveal", oc.deal_id),
+        Some(&oc.invites[0]),
+        too_big.as_bytes(),
+    );
+    assert_eq!(s_big, 413);
+    assert_eq!(jerr(&b_big), "PAYLOAD_TOO_LARGE");
+
+    // Valid ~67 KiB reveal succeeds on overlap.v1.
+    let rev_a = format!(r#"{{"input":{in_a_json},"salt":"{salt}"}}"#);
+    let rev_b = format!(r#"{{"input":{in_b_json},"salt":"{salt}"}}"#);
+    let (s0, _) = post_json(
+        srv.port,
+        &format!("/v1/deals/{}/reveal", oc.deal_id),
+        Some(&oc.invites[0]),
+        rev_a.as_bytes(),
+    );
+    assert_eq!(s0, 200);
+    let (s1, b1) = post_json(
+        srv.port,
+        &format!("/v1/deals/{}/reveal", oc.deal_id),
+        Some(&oc.invites[1]),
+        rev_b.as_bytes(),
+    );
+    assert_eq!(s1, 200);
+    let cert_id = js(&jparse(&b1), "cert_id");
+    let (sc, _, cb) = http(
+        srv.port,
+        "GET",
+        &format!("/v1/certificates/{cert_id}"),
+        &[],
+        &[],
+    );
+    assert_eq!(sc, 200);
+    let cert = parse(&cb).expect("cert");
+    let pk = engine::cert::pubkey_from_seed(&[0u8; 32]);
+    assert!(verify_cert(&cert, &pk));
+    let res = cert.get("result").expect("res");
+    assert_eq!(
+        res.get("method").and_then(|v| v.as_str()),
+        Some("sealed_overlap")
+    );
+    assert_eq!(res.get("overlap").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(res.get("overlap_count").and_then(|v| v.as_int()), Some(2));
+
+    // 2. auction.v1 /reveal still enforces strict 4 KiB cap (413).
+    let a_body = r#"{"mechanism":"auction.v1","parties":[{"label":"a"},{"label":"b"}],"params":{"direction":"reverse","unit":"USD"},"commit_ttl_s":600,"reveal_ttl_s":600}"#;
+    let ac = create(srv.port, a_body);
+    let acm = commitment(&parse(br#"{"bid":10}"#).expect("b"), &salt).expect("acm");
+    assert_eq!(commit(srv.port, &ac.deal_id, &ac.invites[0], &acm).0, 200);
+    assert_eq!(commit(srv.port, &ac.deal_id, &ac.invites[1], &acm).0, 200);
+    let a_over_4k = format!(
+        r#"{{"input":{{"bid":10}},"salt":"{salt}","x":"{}"}}"#,
+        "a".repeat(4200)
+    );
+    let (sa, ba) = post_json(
+        srv.port,
+        &format!("/v1/deals/{}/reveal", ac.deal_id),
+        Some(&ac.invites[0]),
+        a_over_4k.as_bytes(),
+    );
+    assert_eq!(sa, 413);
+    assert_eq!(jerr(&ba), "PAYLOAD_TOO_LARGE");
+
+    // 3. Invalid negative / >1000 max_items return 400 INVALID_PARAMS (not 429),
+    // and valid max_items=1000 consumes 13 Table A units (13*12=156 <= 160, 13th hits 429).
+    for bad in [-1000i64, 0, 20_000] {
+        let bad_body = format!(
+            r#"{{"mechanism":"overlap.v1","parties":[{{"label":"a"}},{{"label":"b"}}],"params":{{"mode":"exists","max_items":{bad}}},"commit_ttl_s":600,"reveal_ttl_s":600}}"#
+        );
+        let (sb, bb) = post_json(srv.port, "/v1/deals", None, bad_body.as_bytes());
+        assert_eq!(sb, 400, "bad max_items {bad}");
+        assert_eq!(jerr(&bb), "INVALID_PARAMS");
+    }
+    let srv_rl = start("overlap-rl");
+    let hdr = [
+        ("X-Real-IP", "198.51.100.77"),
+        ("Content-Type", "application/json"),
+    ];
+    for i in 0..12 {
+        let (st, _, _) = http(srv_rl.port, "POST", "/v1/deals", &hdr, o_body.as_bytes());
+        assert_eq!(st, 201, "deal {i} should fit in 160/min Table A cap");
+    }
+    let (st, _, bb) = http(srv_rl.port, "POST", "/v1/deals", &hdr, o_body.as_bytes());
+    assert_eq!(st, 429);
+    assert_eq!(jerr(&bb), "RATE_LIMITED");
+}

@@ -1,7 +1,7 @@
 //! HTTP routes: raw-body handlers, engine-canon parsing (spec 4.3/7).
 
 use crate::ratelimit::ip_keys;
-use crate::service::{now_s, ApiError, AppState, AuthKind};
+use crate::service::{now_s, ApiError, AppState, AuthContext, AuthKind};
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, FromRequestParts, Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use engine::canon::{is_lower_hex_sha256, parse};
 use engine::deal::State as DealState;
+use engine::mechanism::Mechanism;
 use engine::zeroize::Zeroizing;
 use serde::Serialize;
 use std::convert::Infallible;
@@ -219,7 +220,7 @@ async fn pre_auth(
     headers: &HeaderMap,
     conn: ConnInfo,
     deal_id: &str,
-) -> Result<AuthKind, Response> {
+) -> Result<AuthContext, Response> {
     let ip = client_ip(headers, conn.0, state.dev_mode).map_err(|e| err_response(&e))?;
     let client = ip_keys(ip);
     let token = if valid_deal_id(deal_id) {
@@ -274,10 +275,20 @@ async fn create_deal(
         .and_then(|v| v.as_array())
         .map(|a| a.len() as u64)
         .unwrap_or(0);
-    if !state
-        .limiter
-        .charge_a_phase2(now_s(), &client, n_parties + (bytes.len() / 1024) as u64)
-    {
+    let overlap_cost = if req.get("mechanism").and_then(|v| v.as_str()) == Some("overlap.v1") {
+        req.get("params")
+            .and_then(|p| p.get("max_items"))
+            .and_then(|v| v.as_int())
+            .and_then(|m| u64::try_from(m).ok())
+            .filter(|&m| (1..=1_000).contains(&m))
+            .map_or(0, |m| m / 100)
+    } else {
+        0
+    };
+    let dynamic = n_parties
+        .saturating_add((bytes.len() / 1024) as u64)
+        .saturating_add(overlap_cost);
+    if !state.limiter.charge_a_phase2(now_s(), &client, dynamic) {
         return rate_limited();
     }
     match state.create_deal(&req).await {
@@ -332,8 +343,12 @@ async fn get_deal(
         Err(e) => return err_response(&e),
     };
     let res = match lp {
-        Some((after, wait_s)) => state.get_deal_wait(&deal_id, auth, after, wait_s).await,
-        None => state.get_deal(&deal_id, auth).await,
+        Some((after, wait_s)) => {
+            state
+                .get_deal_wait(&deal_id, auth.kind, after, wait_s)
+                .await
+        }
+        None => state.get_deal(&deal_id, auth.kind).await,
     };
     match res {
         Ok(v) => json_response(200, v.to_jcs()),
@@ -352,7 +367,7 @@ async fn cancel_deal(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if auth != AuthKind::Creator {
+    if auth.kind != AuthKind::Creator {
         return err_response(&ApiError::forbidden());
     }
     let has_ct = headers.contains_key(axum::http::header::CONTENT_TYPE);
@@ -366,7 +381,7 @@ async fn cancel_deal(
     if !has_ct && !bytes.is_empty() {
         return err_response(&ApiError::unsupported_media_type());
     }
-    match state.cancel(&deal_id, auth).await {
+    match state.cancel(&deal_id, auth.kind).await {
         Ok(ack) => dto_response(200, &ack),
         Err(e) => err_response(&e),
     }
@@ -394,14 +409,19 @@ async fn party_post(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if auth == AuthKind::Creator {
+    if auth.kind == AuthKind::Creator {
         return err_response(&ApiError::forbidden());
     }
     if !valid_content_type(&headers) {
         return err_response(&ApiError::unsupported_media_type());
     }
-    let mut buf = Zeroizing::new(Vec::with_capacity(4096));
-    if let Err(e) = read_into(body, 4096, &mut buf).await {
+    let max_body = if is_reveal && auth.mechanism == Mechanism::OverlapV1 {
+        131_072
+    } else {
+        4_096
+    };
+    let mut buf = Zeroizing::new(Vec::with_capacity(max_body));
+    if let Err(e) = read_into(body, max_body, &mut buf).await {
         return err_response(&e);
     }
     let req = match parse(&buf) {
@@ -409,9 +429,9 @@ async fn party_post(
         Err(e) => return err_response(&ApiError::from(e)),
     };
     let res = if is_reveal {
-        state.reveal(&deal_id, auth, &req).await
+        state.reveal(&deal_id, auth.kind, &req).await
     } else {
-        state.commit(&deal_id, auth, &req).await
+        state.commit(&deal_id, auth.kind, &req).await
     };
     match res {
         Ok(ack) => dto_response(200, &ack),

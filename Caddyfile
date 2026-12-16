@@ -26,13 +26,19 @@ redeal.dev {
 		-Server
 	}
 
-	request_body {
-		max_size 64KiB
-	}
-
-	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel
+	@small path /v1/deals/*/commit /v1/deals/*/cancel
 	request_body @small {
 		max_size 4KiB
+	}
+
+	@reveal path /v1/deals/*/reveal
+	request_body @reveal {
+		max_size 128KiB
+	}
+
+	@default_body not path /v1/deals/*/commit /v1/deals/*/cancel /v1/deals/*/reveal
+	request_body @default_body {
+		max_size 64KiB
 	}
 
 	@v1 path /v1/*
@@ -134,13 +140,19 @@ stage.redeal.dev {
 		-Server
 	}
 
-	request_body {
-		max_size 64KiB
-	}
-
-	@small path /v1/deals/*/commit /v1/deals/*/reveal /v1/deals/*/cancel
+	@small path /v1/deals/*/commit /v1/deals/*/cancel
 	request_body @small {
 		max_size 4KiB
+	}
+
+	@reveal path /v1/deals/*/reveal
+	request_body @reveal {
+		max_size 128KiB
+	}
+
+	@default_body not path /v1/deals/*/commit /v1/deals/*/cancel /v1/deals/*/reveal
+	request_body @default_body {
+		max_size 64KiB
 	}
 
 	@v1 path /v1/*
