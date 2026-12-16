@@ -57,7 +57,7 @@ cert = client.wait_certificate(deal.deal_id, deal.parties[0].invite_token, recei
 verify_certificate(cert, pubkeys=[load_bundled_pubkey()])
 ```
 
-See [`examples/`](examples/README.md) for full multi-agent scripts (`examples/rfq_auction.py`, `examples/agent_market.py`, and `examples/blind_settle.py`).
+See [`examples/`](examples/README.md) for full multi-agent scripts (`examples/rfq_auction.py` and `examples/blind_settle.py`).
 
 ## Mechanisms
 
@@ -75,7 +75,7 @@ All arithmetic is strict integer (`i64` / `0..=2^62-1`), with zero AI or floatin
 | `server/` | Rust HTTP server (`axum`, SQLite, per-deal RAM shards, long-poll wakeups, rate limits, AWS KMS `ML_DSA_65` `EXTERNAL_MU` signer) |
 | `python/` | `redeal` Python SDK, CLI, bundled `redeal.dev.pubkey`, and offline ML-DSA-65 verification |
 | `mcp/` | Standalone `redeal-mcp` local stdio MCP server (`0600` secret vault, 10 tools) |
-| `examples/` | Runnable agent scripts (`rfq_auction.py`, `agent_market.py`, `blind_settle.py`) using `redeal` SDK + offline ML-DSA-65 verification |
+| `examples/` | Runnable agent scripts (`rfq_auction.py`, `blind_settle.py`) using `redeal` SDK + offline ML-DSA-65 verification |
 | `site/` | Zero-JS static landing page, `skill.md`, `llms.txt`, `robots.txt`, `sitemap.xml`, `openapi.json` |
 | `skills/` | Installable Agent Skill (`redeal/SKILL.md`) mirroring `site/skill.md` with YAML frontmatter |
 | `vectors/` | Frozen golden vectors, torture/KAT fixtures, `reference.py` oracle, and live KMS smoke vector |

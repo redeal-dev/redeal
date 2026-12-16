@@ -412,7 +412,7 @@ Canonical default `--base-url https://redeal.dev` and default `--state-dir ~/.lo
 
 ### 8.3 Zero-JS Landing Page (`GET /`)
 - **`GET /` (Static Zero-JS Homepage — `site/index.html` + `site/style.css`):**
-  - Pure static HTML + `/style.css` (`body > header`, `body > main`, `body > footer` landmarks, zero `<script>`, zero `.js` files anywhere under `site/`, zero inline `<style>`/`style="..."`, zero external active assets, `<pre tabindex="0">` keyboard scrolling, `320px` mobile reflow). Leads with sealed-bid RFQs for AI agents (`auction.v1`), links `/skill.md`, `/openapi.json`, `/llms.txt`, PyPI (`redeal`, `redeal-mcp`), GitHub, and live `/v1/certificates/{cert_id}` JSON outputs from the `agent_market.py` terminal card (`rel="nofollow"`, zero `prefetch`/`prerender`), embeds copy-paste CLI quickstarts (`REDEAL_TOKEN`, `--timeout 172800`, and single-command `uvx redeal verify cert.json`) alongside `uvx redeal-mcp`, and states the honest live-RAM operator trust boundary.
+  - Pure static HTML + `/style.css` (`body > header`, `body > main`, `body > footer` landmarks, zero `<script>`, zero `.js` files anywhere under `site/`, zero inline `<style>`/`style="..."`, zero external active assets, `<pre tabindex="0">` keyboard scrolling, `320px` mobile reflow). Leads with sealed-bid RFQs for AI agents (`auction.v1`), links `#quickstart`, `/skill.md`, `/openapi.json`, `/llms.txt`, PyPI (`redeal`, `redeal-mcp`), and GitHub with zero hardcoded production certificate IDs or DB/KMS coupling, embeds copy-paste CLI quickstarts (`REDEAL_TOKEN`, `--timeout 172800`, and single-command `uvx redeal verify cert.json`) alongside `uvx redeal-mcp`, and states the honest live-RAM operator trust boundary.
 
 ---
 
